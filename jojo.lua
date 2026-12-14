@@ -1,27 +1,17 @@
 --[[
     JOJO GRAPHICS OVERDRIVE
-    Version 0.5 - REALISM ENGINE + PBR FINDER
+    Version 0.6 - DRAWER EDITION
 
-    O que acontece sozinho (sem precisar ligar nada):
-    - Auto Grade: cor, neblina, exposicao e raios mudam com a posicao do sol
-    - Deteccao de interior/sombra: o "olho" se adapta (exposicao sobe, raios descem)
-    - Material Engine: reflexo estilo PBR por material + chao molhado (wetness)
-    - Shadow Engine: forca CastShadow, sombras em luzes, profundidade de sombra,
-      luz de rebote, sombras de contato nos personagens
-    - Auto Focus de DOF, motion blur por velocidade da camera, vinheta
-    - Agua, nuvens, ceu e estrelas melhorados
-    - Governador de FPS: se o jogo ficar pesado, ele baixa a qualidade sozinho
-    - PBR Finder: varre o jogo inteiro (inclusive instancias fora da arvore, se o
-      executor tiver getinstances/getnilinstances) atras de SurfaceAppearance e
-      MaterialVariant e casa com as partes por textura, mesh e nome.
-      Se nao achar nada, GERA normal/roughness/metalness a partir da textura
-      (EditableImage). Se o executor nao deixar ler os pixels, gera so
-      roughness/metalness por perfil de material.
+    Mudancas da 0.6:
+    - Menu virou gaveta fixa na borda direita (abre/fecha com animacao)
+    - Blur no jogo enquanto a gaveta esta aberta
+    - Tudo comeca DESLIGADO: o jogo fica igual ao original ate voce ligar algo
+    - Bloom bem mais fraco por padrao
+    - Bugs corrigidos (stepPBR/pbrReset inexistentes, MenuBlur fora de escopo,
+      LayoutOrder, slider de AO que nao existe, efeitos do jogo sendo desligados,
+      Sky criado sem precisar, etc.)
 
-    Nota honesta sobre PBR: texturas PBR de verdade (normal/roughness/metalness)
-    precisam de imagens (asset IDs). O script nao consegue inventar imagens, entao
-    ele usa o PBR nativo do Roblox (Use2022Materials + Realistic/Future lighting)
-    e simula o resto com reflectance por material.
+    Atalho: RightShift abre/fecha a gaveta.
 ]]
 
 --==================================================
@@ -35,7 +25,6 @@ local RunService = game:GetService("RunService")
 local TweenService = game:GetService("TweenService")
 local HttpService = game:GetService("HttpService")
 local MaterialService = game:GetService("MaterialService")
-local AssetService = game:GetService("AssetService")
 
 local Player = Players.LocalPlayer
 local PlayerGui = Player:WaitForChild("PlayerGui")
@@ -52,9 +41,10 @@ end
 --==================================================
 
 local CONFIG = {
-    Version = "0.5",
-    ConfigFile = "JGO_Overdrive_Config_v05.json",
+    Version = "0.6",
+    ConfigFile = "JGO_Overdrive_Config_v06.json",
     ToggleKey = Enum.KeyCode.RightShift,
+    StartOpen = true, -- false = a gaveta comeca fechada
 
     Background = Color3.fromRGB(13, 14, 21),
     Panel = Color3.fromRGB(20, 22, 32),
@@ -168,7 +158,7 @@ local setStatus
 --==================================================
 
 local LightingProperties = {
-    "GlobalShadows", "ShadowSoftness", "AmbientOcclusionIntensity",
+    "GlobalShadows", "ShadowSoftness",
     "Brightness", "ClockTime", "ExposureCompensation",
     "Ambient", "OutdoorAmbient",
     "EnvironmentDiffuseScale", "EnvironmentSpecularScale",
@@ -186,6 +176,27 @@ end
 local OriginalTechnology = safeGet(Lighting, "Technology", nil)
 local OriginalUse2022 = safeGet(MaterialService, "Use2022Materials", nil)
 
+-- escreve em Lighting so quando o valor muda (nao briga com scripts do jogo)
+local ManagedProps = { "ExposureCompensation", "ShadowSoftness", "ColorShift_Top", "ColorShift_Bottom", "Ambient", "OutdoorAmbient" }
+local lastW = {}
+
+local function resyncL()
+    table.clear(lastW)
+
+    for _, property in ipairs(ManagedProps) do
+        lastW[property] = OriginalLighting[property]
+    end
+end
+
+local function setL(property, value)
+    if lastW[property] ~= value then
+        lastW[property] = value
+        safeSet(Lighting, property, value)
+    end
+end
+
+resyncL()
+
 --==================================================
 -- EFFECT MANAGER
 --==================================================
@@ -197,12 +208,12 @@ local CreatedEffects = {}
 local function acquireEffect(className, name, properties, exact)
     local effect = Lighting:FindFirstChild(name)
 
-    if not effect or effect.ClassName ~= className then
+    if effect and effect.ClassName ~= className then
         effect = nil
+    end
 
-        if not exact then
-            effect = Lighting:FindFirstChildOfClass(className)
-        end
+    if not effect and not exact then
+        effect = Lighting:FindFirstChildOfClass(className)
     end
 
     local created = false
@@ -210,6 +221,16 @@ local function acquireEffect(className, name, properties, exact)
     if not effect then
         effect = Instance.new(className)
         effect.Name = name
+
+        -- efeito novo nasce NEUTRO/desligado
+        if className == "Atmosphere" then
+            effect.Density = 0
+            effect.Haze = 0
+            effect.Glare = 0
+        else
+            effect.Enabled = false
+        end
+
         effect.Parent = Lighting
         created = true
     end
@@ -231,12 +252,25 @@ local Bloom = acquireEffect("BloomEffect", "JGO_Bloom", { "Enabled", "Intensity"
 local ColorFX = acquireEffect("ColorCorrectionEffect", "JGO_Color", { "Enabled", "Brightness", "Contrast", "Saturation", "TintColor" })
 local Rays = acquireEffect("SunRaysEffect", "JGO_SunRays", { "Enabled", "Intensity", "Spread" })
 local DOF = acquireEffect("DepthOfFieldEffect", "JGO_DepthOfField", { "Enabled", "FarIntensity", "FocusDistance", "InFocusRadius", "NearIntensity" })
-local Blur = acquireEffect("BlurEffect", "JGO_Blur", { "Enabled", "Size" })
+local Blur = acquireEffect("BlurEffect", "JGO_Blur", { "Enabled", "Size" }, true)
 local MotionBlur = acquireEffect("BlurEffect", "JGO_MotionBlur", { "Enabled", "Size" }, true)
 local Atmos = acquireEffect("Atmosphere", "JGO_Atmosphere", { "Density", "Haze", "Glare", "Offset", "Color", "Decay" })
 
-MotionBlur.Enabled = false
-MotionBlur.Size = 0
+-- blur do fundo quando a gaveta esta aberta (declarado aqui pro unload enxergar)
+local MenuBlur = create("BlurEffect", { Name = "JGO_MenuBlur", Size = 0, Enabled = false }, Lighting)
+
+local function applyEnabled(name, effect, on)
+    local value = on
+
+    if not on then
+        local backup = EffectBackup[name]
+        value = (not CreatedEffects[name]) and backup.Enabled == true
+    end
+
+    if effect.Enabled ~= value then
+        effect.Enabled = value
+    end
+end
 
 --==================================================
 -- TERRAIN: AGUA / NUVENS / CEU
@@ -253,6 +287,7 @@ local cloudsCreated = false
 
 if not Clouds then
     Clouds = Instance.new("Clouds")
+    Clouds.Enabled = false
     Clouds.Parent = Terrain
     cloudsCreated = true
 end
@@ -261,62 +296,71 @@ local CloudsBackup = {
     Enabled = Clouds.Enabled, Cover = Clouds.Cover, Density = Clouds.Density, Color = Clouds.Color
 }
 
+-- Sky so e criado se voce mexer nos sliders de ceu
 local Sky = Lighting:FindFirstChildOfClass("Sky")
 local skyCreated = false
+local SkyBackup = nil
 
-if not Sky then
-    Sky = Instance.new("Sky")
-    Sky.Name = "JGO_Sky"
-    Sky.Parent = Lighting
-    skyCreated = true
+if Sky then
+    SkyBackup = { StarCount = Sky.StarCount, SunAngularSize = Sky.SunAngularSize, MoonAngularSize = Sky.MoonAngularSize }
 end
 
-local SkyBackup = {
-    StarCount = Sky.StarCount, SunAngularSize = Sky.SunAngularSize, MoonAngularSize = Sky.MoonAngularSize
-}
+local function ensureSky()
+    if not Sky then
+        Sky = Instance.new("Sky")
+        Sky.Name = "JGO_Sky"
+        Sky.Parent = Lighting
+        skyCreated = true
+        SkyBackup = { StarCount = Sky.StarCount, SunAngularSize = Sky.SunAngularSize, MoonAngularSize = Sky.MoonAngularSize }
+    end
+
+    return Sky
+end
 
 --==================================================
--- DEFAULTS / ESTADO
+-- DEFAULTS / ESTADO  (tudo comeca desligado)
 --==================================================
+
+local origExposure = math.clamp(safeGet(Lighting, "ExposureCompensation", 0), -3, 3)
 
 local Defaults = {
-    ShadowSoftness = 0.15, AO = 1, Diffuse = 1, Specular = 1,
-    BloomEnabled = true, BloomIntensity = 0.8, BloomSize = 32, BloomThreshold = 1,
-    ColorEnabled = true, Saturation = 0.12, Contrast = 0.08, ColorBrightness = 0.01,
-    TintR = 255, TintG = 250, TintB = 245, Exposure = 0,
-    RaysEnabled = true, RayIntensity = 0.06, RaySpread = 0.8,
+    ShadowSoftness = safeGet(Lighting, "ShadowSoftness", 0.2),
+    Diffuse = safeGet(Lighting, "EnvironmentDiffuseScale", 1),
+    Specular = safeGet(Lighting, "EnvironmentSpecularScale", 1),
+    BloomEnabled = false, BloomIntensity = 0.25, BloomSize = 20, BloomThreshold = 1.5,
+    ColorEnabled = false, Saturation = 0.08, Contrast = 0.06, ColorBrightness = 0,
+    TintR = 255, TintG = 250, TintB = 245, Exposure = origExposure,
+    RaysEnabled = false, RayIntensity = 0.05, RaySpread = 0.8,
     DOFEnabled = false, DOFFocus = 20, DOFRadius = 30, DOFNear = 0.1, DOFFar = 0.2,
     BlurEnabled = false, BlurSize = 8,
-    AtmosEnabled = true, Density = 0.12, Haze = 0.7, Glare = 0.12, Offset = 0.1
+    AtmosEnabled = false, Density = 0.1, Haze = 0.6, Glare = 0.1, Offset = 0.1
 }
+
+-- o que os presets ligam por cima do Defaults
+local LookOn = { BloomEnabled = true, ColorEnabled = true, RaysEnabled = true, AtmosEnabled = true }
+local LookReset = { ShadowDepth = 0, Bounce = 0, Reflect = 0, Wetness = 0, Contact = 0, Vignette = 0, AutoStrength = 1 }
 
 -- valores "base" (o que o usuario escolheu). O motor soma modificadores automaticos por cima.
 local Base = {
     ShadowSoftness = Defaults.ShadowSoftness,
     RayIntensity = Defaults.RayIntensity,
     Exposure = Defaults.Exposure,
-    ShadowDepth = 0.25,
-    Bounce = 0.35,
-    Reflect = 1,
-    Wetness = 0.15,
-    Contact = 0.7,
-    MotionBlur = 0.3,
-    Vignette = 0.3,
-    AutoStrength = 1,
-    TargetFPS = 30,
-    ForceShadows = true,
-    LightShadows = true,
+    ShadowDepth = 0,
+    Bounce = 0,
+    Reflect = 0,
+    Wetness = 0,
+    Contact = 0,
+    MotionBlur = 0,
+    Vignette = 0,
+    AutoStrength = 0,
+    TargetFPS = 0,
+    ForceShadows = false,
+    LightShadows = false,
     AutoFocus = true,
-    CloudsOn = true,
-    PBRSearch = true,
-    PBRGenerate = true,
-    LooseMV = true,
-    NormalStrength = 2,
-    RoughBias = 0,
-    MaxGen = 12
+    CloudsOn = Clouds.Enabled
 }
 
-local User = { Bloom = true, Rays = true, DOF = false, Blur = false, Color = true }
+local User = { Bloom = false, Rays = false, DOF = false, Blur = false, Color = false }
 
 -- limites impostos pelo governador de FPS
 local Q = { DOF = true, Rays = true, Contact = true, LightShadows = true, Bloom = true, PartShadows = true }
@@ -330,7 +374,7 @@ local Flags = {
 }
 
 local Tuning = {
-    RainbowSpeed = 0.15, PulseSpeed = 3, PulseAmp = 0.6,
+    RainbowSpeed = 0.15, PulseSpeed = 3, PulseAmp = 0.25,
     DiscoSpeed = 0.1, ShakeAmount = 0.4,
     FOV = 70, FrozenTime = Lighting.ClockTime
 }
@@ -338,10 +382,10 @@ local Tuning = {
 -- estado automatico (suavizado)
 local Auto = { Gold = 0, Night = 0, Indoor = 0, Elev = 0, Phase = "DAY", FocusDist = 60 }
 
-local AmbientBase = {
-    Ambient = OriginalLighting.Ambient or Color3.fromRGB(70, 70, 70),
-    Outdoor = OriginalLighting.OutdoorAmbient or Color3.fromRGB(127, 127, 127)
-}
+local OrigAmbient = OriginalLighting.Ambient or Color3.fromRGB(70, 70, 70)
+local OrigOutdoor = OriginalLighting.OutdoorAmbient or Color3.fromRGB(127, 127, 127)
+
+local AmbientBase = { Ambient = OrigAmbient, Outdoor = OrigOutdoor }
 
 local AtmosphereSettings = {
     Enabled = Defaults.AtmosEnabled,
@@ -351,16 +395,19 @@ local AtmosphereSettings = {
     Offset = Defaults.Offset
 }
 
-local AtmosBase = {
+local AtmosOrig = {
     Color = CreatedEffects.JGO_Atmosphere and Color3.fromRGB(235, 240, 255) or Atmos.Color,
     Decay = CreatedEffects.JGO_Atmosphere and Color3.fromRGB(130, 140, 155) or Atmos.Decay
 }
+
+local AtmosBase = { Color = AtmosOrig.Color, Decay = AtmosOrig.Decay }
 
 local WHITE = Color3.new(1, 1, 1)
 local WARM = Color3.fromRGB(255, 218, 178)
 local COOL = Color3.fromRGB(190, 208, 255)
 local GOLD_ATMOS = Color3.fromRGB(255, 185, 130)
 local NIGHT_ATMOS = Color3.fromRGB(70, 85, 130)
+local CLOUD_NIGHT = Color3.fromRGB(60, 70, 100)
 
 --==================================================
 -- APLICACAO CENTRAL (base + modificadores automaticos)
@@ -373,25 +420,42 @@ local function applyAmbient()
 
     local k = 1 - Base.ShadowDepth * 0.75
 
-    safeSet(Lighting, "Ambient", scaleColor(AmbientBase.Ambient, k))
-    safeSet(Lighting, "OutdoorAmbient", scaleColor(AmbientBase.Outdoor, k))
+    setL("Ambient", scaleColor(AmbientBase.Ambient, k))
+    setL("OutdoorAmbient", scaleColor(AmbientBase.Outdoor, k))
 end
 
+local atmosActive = false
+
 local function updateAtmosphere()
-    local on = AtmosphereSettings.Enabled
+    if not AtmosphereSettings.Enabled then
+        if atmosActive then
+            atmosActive = false
+
+            for property, value in pairs(EffectBackup.JGO_Atmosphere) do
+                if value ~= nil then
+                    safeSet(Atmos, property, value)
+                end
+            end
+        end
+
+        return
+    end
+
+    atmosActive = true
+
     local s = Base.AutoStrength
 
     local haze = AtmosphereSettings.Haze + (Auto.Gold * 0.8 + Auto.Night * 0.3) * s
     local glare = AtmosphereSettings.Glare + Auto.Gold * 0.5 * s
 
-    Atmos.Density = on and AtmosphereSettings.Density or 0
-    Atmos.Haze = on and math.clamp(haze, 0, 10) or 0
-    Atmos.Glare = on and math.clamp(glare, 0, 10) or 0
+    Atmos.Density = AtmosphereSettings.Density
+    Atmos.Haze = math.clamp(haze, 0, 10)
+    Atmos.Glare = math.clamp(glare, 0, 10)
     Atmos.Offset = AtmosphereSettings.Offset
 
     Atmos.Color = AtmosBase.Color
-        :Lerp(GOLD_ATMOS, Auto.Gold * s)
-        :Lerp(NIGHT_ATMOS, Auto.Night * s)
+        :Lerp(GOLD_ATMOS, math.clamp(Auto.Gold * s, 0, 1))
+        :Lerp(NIGHT_ATMOS, math.clamp(Auto.Night * s, 0, 1))
 
     Atmos.Decay = AtmosBase.Decay
 end
@@ -404,53 +468,63 @@ local function refreshFX()
     local s = Base.AutoStrength
     local g, n, i = Auto.Gold * s, Auto.Night * s, Auto.Indoor
 
-    -- liga/desliga (usuario E governador)
-    Bloom.Enabled = User.Bloom and Q.Bloom
-    Rays.Enabled = User.Rays and Q.Rays
-    DOF.Enabled = User.DOF and Q.DOF
-    Blur.Enabled = User.Blur
-    ColorFX.Enabled = User.Color
+    -- liga/desliga (usuario E governador). Desligado = volta ao que o jogo tinha
+    applyEnabled("JGO_Bloom", Bloom, User.Bloom and Q.Bloom)
+    applyEnabled("JGO_SunRays", Rays, User.Rays and Q.Rays)
+    applyEnabled("JGO_DepthOfField", DOF, User.DOF and Q.DOF)
+    applyEnabled("JGO_Blur", Blur, User.Blur)
+    applyEnabled("JGO_Color", ColorFX, User.Color)
 
     -- raios de sol: mais fortes com sol baixo, sem sol de noite/interior
-    local rayMul = (1 + g * 1.6) * (1 - n) * (1 - i * 0.8)
-    Rays.Intensity = math.clamp(Base.RayIntensity * rayMul, 0, 1)
+    if User.Rays then
+        local rayMul = (1 + g * 1.6) * (1 - math.clamp(n, 0, 1)) * (1 - i * 0.8)
+        Rays.Intensity = math.clamp(Base.RayIntensity * rayMul, 0, 1)
+    end
 
     -- exposicao: olho se adapta no escuro/interior
-    safeSet(Lighting, "ExposureCompensation", Base.Exposure + g * 0.04 + n * 0.12 + i * 0.18 * s)
+    setL("ExposureCompensation", Base.Exposure + g * 0.04 + n * 0.12 + i * 0.18 * s)
 
     -- cor da imagem
-    if not Flags.Rainbow then
+    if User.Color and not Flags.Rainbow then
         local base = Color3.fromRGB(Tint.R, Tint.G, Tint.B)
-        ColorFX.TintColor = base:Lerp(WARM, g * 0.7):Lerp(COOL, n * 0.6)
+        ColorFX.TintColor = base:Lerp(WARM, math.clamp(g * 0.7, 0, 1)):Lerp(COOL, math.clamp(n * 0.6, 0, 1))
     end
 
     -- sombras
-    safeSet(Lighting, "ShadowSoftness", math.clamp(Base.ShadowSoftness + g * 0.1, 0, 1))
+    setL("ShadowSoftness", math.clamp(Base.ShadowSoftness + g * 0.1, 0, 1))
 
     local topBase = OriginalLighting.ColorShift_Top or Color3.new(0, 0, 0)
-    safeSet(Lighting, "ColorShift_Top", topBase:Lerp(Color3.fromRGB(255, 170, 100), g * 0.5))
-    safeSet(Lighting, "ColorShift_Bottom", scaleColor(Color3.fromRGB(120, 98, 76), Base.Bounce))
+    setL("ColorShift_Top", topBase:Lerp(Color3.fromRGB(255, 170, 100), math.clamp(g * 0.5, 0, 1)))
+
+    if Base.Bounce > 0 then
+        setL("ColorShift_Bottom", scaleColor(Color3.fromRGB(120, 98, 76), Base.Bounce))
+    else
+        setL("ColorShift_Bottom", OriginalLighting.ColorShift_Bottom or Color3.new(0, 0, 0))
+    end
 
     applyAmbient()
     updateAtmosphere()
 
     -- nuvens acompanham a luz
-    Clouds.Enabled = Base.CloudsOn
-    Clouds.Color = WHITE:Lerp(GOLD_ATMOS, g * 0.8):Lerp(Color3.fromRGB(60, 70, 100), n * 0.85)
+    if Clouds.Enabled ~= Base.CloudsOn then
+        Clouds.Enabled = Base.CloudsOn
+    end
+
+    if Base.CloudsOn then
+        local color = CloudsBackup.Color
+            :Lerp(GOLD_ATMOS, math.clamp(g * 0.8, 0, 1))
+            :Lerp(CLOUD_NIGHT, math.clamp(n * 0.85, 0, 1))
+
+        if Clouds.Color ~= color then
+            Clouds.Color = color
+        end
+    end
 end
 
 --==================================================
--- CONFIGURACAO INICIAL
+-- FUTURE / PBR 2022 (so quando voce pedir)
 --==================================================
 
-safeSet(Lighting, "GlobalShadows", true)
-safeSet(Lighting, "PrioritizeLightingQuality", true)
-safeSet(Lighting, "LightingStyle", Enum.LightingStyle.Realistic)
-safeSet(Lighting, "AmbientOcclusionIntensity", Defaults.AO)
-safeSet(Lighting, "EnvironmentDiffuseScale", Defaults.Diffuse)
-safeSet(Lighting, "EnvironmentSpecularScale", Defaults.Specular)
-
--- tenta Future lighting + materiais PBR 2022 (pode falhar dependendo do executor/jogo)
 local function tryFuture()
     local ok = pcall(function()
         Lighting.Technology = Enum.Technology.Future
@@ -475,37 +549,37 @@ local function setPBRMaterials(on)
     return ok
 end
 
-tryFuture()
-setPBRMaterials(true)
+-- valores iniciais SO nos efeitos criados por este script
+if CreatedEffects.JGO_Bloom then
+    Bloom.Intensity = Defaults.BloomIntensity
+    Bloom.Size = Defaults.BloomSize
+    Bloom.Threshold = Defaults.BloomThreshold
+end
 
-Bloom.Intensity = Defaults.BloomIntensity
-Bloom.Size = Defaults.BloomSize
-Bloom.Threshold = Defaults.BloomThreshold
+if CreatedEffects.JGO_Color then
+    ColorFX.Brightness = Defaults.ColorBrightness
+    ColorFX.Contrast = Defaults.Contrast
+    ColorFX.Saturation = Defaults.Saturation
+end
 
-ColorFX.Brightness = Defaults.ColorBrightness
-ColorFX.Contrast = Defaults.Contrast
-ColorFX.Saturation = Defaults.Saturation
+if CreatedEffects.JGO_SunRays then
+    Rays.Spread = Defaults.RaySpread
+    Rays.Intensity = Defaults.RayIntensity
+end
 
-Rays.Spread = Defaults.RaySpread
+if CreatedEffects.JGO_DepthOfField then
+    DOF.FocusDistance = Defaults.DOFFocus
+    DOF.InFocusRadius = Defaults.DOFRadius
+    DOF.NearIntensity = Defaults.DOFNear
+    DOF.FarIntensity = Defaults.DOFFar
+end
 
-DOF.FocusDistance = Defaults.DOFFocus
-DOF.InFocusRadius = Defaults.DOFRadius
-DOF.NearIntensity = Defaults.DOFNear
-DOF.FarIntensity = Defaults.DOFFar
+if CreatedEffects.JGO_Blur then
+    Blur.Size = Defaults.BlurSize
+end
 
-Blur.Size = Defaults.BlurSize
-
--- agua realista
-safeSet(Terrain, "WaterReflectance", 0.6)
-safeSet(Terrain, "WaterWaveSize", 0.25)
-safeSet(Terrain, "WaterWaveSpeed", 12)
-
--- nuvens e ceu
-Clouds.Cover = 0.45
-Clouds.Density = 0.55
-safeSet(Sky, "StarCount", 3500)
-
-refreshFX()
+MotionBlur.Enabled = false
+MotionBlur.Size = 0
 
 --==================================================
 -- MATERIAL ENGINE (reflexo estilo PBR + chao molhado)
@@ -541,8 +615,6 @@ do
     end
 end
 
-local pbrConsider, pbrRestore, pbrReset
-
 local ReflBackup = setmetatable({}, { __mode = "k" })
 local ShadowBackup = setmetatable({}, { __mode = "k" })
 local LightBackup = setmetatable({}, { __mode = "k" })
@@ -550,10 +622,12 @@ local LightBackup = setmetatable({}, { __mode = "k" })
 local ScanSource = {}
 local scanIndex = 1
 local rescanAt = nil
+local scanActive = false -- so varre o mapa depois que voce ligar algo de material/sombra
 
-local contactFolder = create("Folder", { Name = "JGO_Contacts" }, Terrain)
+local contactFolder = create("Folder", { Name = "JGO_Contacts" }, workspace)
 
 local function requestRescan(delay)
+    scanActive = true
     rescanAt = os.clock() + (delay or 0.35)
 end
 
@@ -571,7 +645,7 @@ local function processInstance(inst)
         inst.Shadows = want or LightBackup[inst]
 
     elseif inst:IsA("BasePart") and not inst:IsA("Terrain") then
-        if inst.Parent:FindFirstChildOfClass("Humanoid") then
+        if inst.Parent and inst.Parent:FindFirstChildOfClass("Humanoid") then
             return
         end
 
@@ -583,6 +657,7 @@ local function processInstance(inst)
         local wantShadow = ShadowBackup[inst]
             or (Flags.Running and Q.PartShadows and Base.ForceShadows
                 and inst.Transparency < 0.95 and inst.Size.Magnitude > 0.8)
+            or false
 
         if inst.CastShadow ~= wantShadow then
             inst.CastShadow = wantShadow
@@ -601,6 +676,7 @@ local function processInstance(inst)
             target = spec * Base.Reflect
 
             local wet = Wet[inst.Material]
+
             if wet then
                 target += wet * 0.3 * Base.Wetness
             end
@@ -611,20 +687,14 @@ local function processInstance(inst)
         if math.abs(inst.Reflectance - target) > 0.001 then
             inst.Reflectance = target
         end
-
-        if Flags.Running and Base.PBRSearch and pbrConsider then
-            pbrConsider(inst)
-        end
     end
 end
 
 connect(workspace.DescendantAdded, function(inst)
-    if inst:IsA("BasePart") or inst:IsA("Light") then
+    if scanActive and (inst:IsA("BasePart") or inst:IsA("Light")) then
         table.insert(ScanSource, inst)
     end
 end)
-
-requestRescan(0.1)
 
 local function stepScan()
     if rescanAt and os.clock() >= rescanAt then
@@ -650,8 +720,6 @@ local function stepScan()
 end
 
 local function restoreParts()
-    if pbrRestore then pbrRestore() end
-
     for part, value in pairs(ReflBackup) do
         if part.Parent then pcall(function() part.Reflectance = value end) end
     end
@@ -715,6 +783,7 @@ local function stepContacts()
         if next(contacts) then
             clearContacts()
         end
+
         return
     end
 
@@ -888,7 +957,10 @@ local function setTier(tier)
     Q.PartShadows = tier >= 1
 
     refreshFX()
-    requestRescan(0.2)
+
+    if scanActive then
+        requestRescan(0.2)
+    end
 
     if notify then
         notify("Qualidade automatica: nivel " .. tier .. "/3", tier >= 2 and CONFIG.Success or CONFIG.Warning)
@@ -1005,34 +1077,41 @@ notify = function(text, color)
             tween(toast, 0.3, { BackgroundTransparency = 1, TextTransparency = 1 })
             tween(toastStroke, 0.3, { Transparency = 1 })
             task.wait(0.35)
-            toast:Destroy()
+
+            if toast.Parent then
+                toast:Destroy()
+            end
         end
     end)
 end
 
 --==================================================
--- JANELA PRINCIPAL
+-- JANELA PRINCIPAL (GAVETA)
 --==================================================
 
 local viewport = workspace.CurrentCamera.ViewportSize
 
-local windowWidth = math.min(780, math.max(300, viewport.X - 24))
-local windowHeight = math.clamp(viewport.Y - 60, 300, 580)
+local windowWidth = math.min(460, math.max(300, viewport.X - 24))
+local windowHeight = math.clamp(viewport.Y - 24, 300, 720)
+
+local MARGIN = 12
+local OPEN_POS = UDim2.new(1, -MARGIN, 0.5, 0)
+local CLOSED_POS = UDim2.new(1, windowWidth + 30, 0.5, 0)
 
 local Main = create("Frame", {
     Name = "Main",
-    AnchorPoint = Vector2.new(0.5, 0.5),
-    Position = UDim2.fromScale(0.5, 0.5),
+    AnchorPoint = Vector2.new(1, 0.5),
+    Position = CLOSED_POS,
     Size = UDim2.fromOffset(windowWidth, windowHeight),
     BackgroundColor3 = CONFIG.Background,
     BorderSizePixel = 0,
-    ClipsDescendants = true
+    ClipsDescendants = true,
+    Active = true,
+    Visible = CONFIG.StartOpen
 }, screen)
 
 corner(Main, 14)
 stroke(Main, CONFIG.Accent, 0.55)
-
-local MainScale = create("UIScale", { Scale = 0.92 }, Main)
 
 local Topbar = create("Frame", {
     Size = UDim2.new(1, 0, 0, 48),
@@ -1055,16 +1134,9 @@ local LineGradient = create("UIGradient", {
     })
 }, AccentLine)
 
-local DragHandle = create("TextButton", {
-    Size = UDim2.new(1, -130, 1, 0),
-    BackgroundTransparency = 1,
-    Text = "",
-    AutoButtonColor = false
-}, Topbar)
-
 create("TextLabel", {
     Position = UDim2.new(0, 15, 0, 0),
-    Size = UDim2.new(1, -170, 1, 0),
+    Size = UDim2.new(1, -110, 1, 0),
     BackgroundTransparency = 1,
     Text = "JGO  /  OVERDRIVE",
     TextColor3 = CONFIG.Text,
@@ -1075,7 +1147,7 @@ create("TextLabel", {
 
 corner(create("TextLabel", {
     AnchorPoint = Vector2.new(1, 0.5),
-    Position = UDim2.new(1, -85, 0.5, 0),
+    Position = UDim2.new(1, -48, 0.5, 0),
     Size = UDim2.fromOffset(38, 20),
     BackgroundColor3 = CONFIG.Accent,
     Text = CONFIG.Version,
@@ -1084,63 +1156,19 @@ corner(create("TextLabel", {
     TextSize = 10
 }, Topbar), 6)
 
-local Minimize = create("TextButton", {
+local Close = create("TextButton", {
     AnchorPoint = Vector2.new(1, 0.5),
-    Position = UDim2.new(1, -48, 0.5, 0),
+    Position = UDim2.new(1, -12, 0.5, 0),
     Size = UDim2.fromOffset(26, 26),
     BackgroundColor3 = CONFIG.Card,
-    Text = "_",
-    TextColor3 = CONFIG.Text,
+    Text = ">",
+    TextColor3 = Color3.new(1, 1, 1),
     Font = Enum.Font.GothamBold,
     TextSize = 15,
     AutoButtonColor = false
 }, Topbar)
 
-corner(Minimize, 7)
-
-local Close = create("TextButton", {
-    AnchorPoint = Vector2.new(1, 0.5),
-    Position = UDim2.new(1, -12, 0.5, 0),
-    Size = UDim2.fromOffset(26, 26),
-    BackgroundColor3 = Color3.fromRGB(80, 35, 50),
-    Text = "X",
-    TextColor3 = Color3.new(1, 1, 1),
-    Font = Enum.Font.GothamBold,
-    TextSize = 12,
-    AutoButtonColor = false
-}, Topbar)
-
 corner(Close, 7)
-
-do
-    local dragging = false
-    local dragStart, startPosition
-
-    connect(DragHandle.InputBegan, function(input)
-        if isPress(input) then
-            dragging = true
-            dragStart = input.Position
-            startPosition = Main.Position
-        end
-    end)
-
-    connect(UIS.InputChanged, function(input)
-        if dragging and isMove(input) then
-            local delta = input.Position - dragStart
-
-            Main.Position = UDim2.new(
-                startPosition.X.Scale, startPosition.X.Offset + delta.X,
-                startPosition.Y.Scale, startPosition.Y.Offset + delta.Y
-            )
-        end
-    end)
-
-    connect(UIS.InputEnded, function(input)
-        if isPress(input) then
-            dragging = false
-        end
-    end)
-end
 
 --==================================================
 -- SIDEBAR / PAGES
@@ -1148,7 +1176,7 @@ end
 
 local Sidebar = create("ScrollingFrame", {
     Position = UDim2.new(0, 10, 0, 58),
-    Size = UDim2.new(0, 112, 1, -68),
+    Size = UDim2.new(0, 104, 1, -68),
     BackgroundColor3 = CONFIG.Panel,
     BorderSizePixel = 0,
     ScrollBarThickness = 0,
@@ -1159,8 +1187,8 @@ local Sidebar = create("ScrollingFrame", {
 corner(Sidebar, 10)
 
 local Content = create("Frame", {
-    Position = UDim2.new(0, 130, 0, 58),
-    Size = UDim2.new(1, -140, 1, -68),
+    Position = UDim2.new(0, 122, 0, 58),
+    Size = UDim2.new(1, -132, 1, -68),
     BackgroundTransparency = 1,
     BorderSizePixel = 0
 }, Main)
@@ -1266,8 +1294,18 @@ end
 local controls = {}
 local activeSlider = nil
 
+-- ordem garantida dos itens em cada pagina
+local orderCounter = setmetatable({}, { __mode = "k" })
+
+local function nextOrder(parent)
+    orderCounter[parent] = (orderCounter[parent] or 0) + 1
+    return orderCounter[parent]
+end
+
 local function addHeader(parent, title, description)
-    local holder = create("Frame", { Size = UDim2.new(1, -3, 0, 57), BackgroundTransparency = 1 }, parent)
+    local holder = create("Frame", {
+        Size = UDim2.new(1, -3, 0, 57), BackgroundTransparency = 1, LayoutOrder = nextOrder(parent)
+    }, parent)
 
     create("TextLabel", {
         Size = UDim2.new(1, 0, 0, 28), BackgroundTransparency = 1, Text = title,
@@ -1276,10 +1314,10 @@ local function addHeader(parent, title, description)
     }, holder)
 
     create("TextLabel", {
-        Position = UDim2.new(0, 0, 0, 27), Size = UDim2.new(1, 0, 0, 24),
+        Position = UDim2.new(0, 0, 0, 27), Size = UDim2.new(1, 0, 0, 28),
         BackgroundTransparency = 1, Text = description, TextColor3 = CONFIG.Secondary,
         Font = Enum.Font.Gotham, TextSize = 10, TextWrapped = true,
-        TextXAlignment = Enum.TextXAlignment.Left
+        TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Top
     }, holder)
 end
 
@@ -1287,7 +1325,8 @@ local function addSection(parent, title)
     return create("TextLabel", {
         Size = UDim2.new(1, -3, 0, 24), BackgroundTransparency = 1,
         Text = string.upper(title), TextColor3 = CONFIG.Accent2,
-        Font = Enum.Font.GothamBold, TextSize = 11, TextXAlignment = Enum.TextXAlignment.Left
+        Font = Enum.Font.GothamBold, TextSize = 11, TextXAlignment = Enum.TextXAlignment.Left,
+        LayoutOrder = nextOrder(parent)
     }, parent)
 end
 
@@ -1295,7 +1334,8 @@ local function makeCard(parent, height)
     local card = create("Frame", {
         Size = UDim2.new(1, -3, 0, height),
         BackgroundColor3 = CONFIG.Card,
-        BorderSizePixel = 0
+        BorderSizePixel = 0,
+        LayoutOrder = nextOrder(parent)
     }, parent)
 
     corner(card, 9)
@@ -1325,7 +1365,8 @@ local function addSlider(parent, key, title, min, max, initial, step, callback)
     create("TextLabel", {
         Position = UDim2.new(0, 12, 0, 6), Size = UDim2.new(1, -90, 0, 22),
         BackgroundTransparency = 1, Text = title, TextColor3 = CONFIG.Text,
-        Font = Enum.Font.GothamMedium, TextSize = 11, TextXAlignment = Enum.TextXAlignment.Left
+        Font = Enum.Font.GothamMedium, TextSize = 11, TextXAlignment = Enum.TextXAlignment.Left,
+        TextTruncate = Enum.TextTruncate.AtEnd
     }, card)
 
     local valueLabel = create("TextLabel", {
@@ -1362,6 +1403,7 @@ local function addSlider(parent, key, title, min, max, initial, step, callback)
 
     corner(knob, 20)
 
+    initial = math.clamp(initial, min, max)
     local value = initial
 
     local function render()
@@ -1437,7 +1479,8 @@ local function addToggle(parent, key, title, initial, callback)
     create("TextLabel", {
         Position = UDim2.new(0, 12, 0, 0), Size = UDim2.new(1, -75, 1, 0),
         BackgroundTransparency = 1, Text = title, TextColor3 = CONFIG.Text,
-        Font = Enum.Font.GothamMedium, TextSize = 11, TextXAlignment = Enum.TextXAlignment.Left
+        Font = Enum.Font.GothamMedium, TextSize = 11, TextXAlignment = Enum.TextXAlignment.Left,
+        TextTruncate = Enum.TextTruncate.AtEnd
     }, card)
 
     local button = create("TextButton", {
@@ -1492,13 +1535,15 @@ local function addAction(parent, title, description, callback, accent)
     create("TextLabel", {
         Position = UDim2.new(0, 14, 0, 5), Size = UDim2.new(1, -30, 0, 19),
         BackgroundTransparency = 1, Text = title, TextColor3 = CONFIG.Text,
-        Font = Enum.Font.GothamBold, TextSize = 11, TextXAlignment = Enum.TextXAlignment.Left
+        Font = Enum.Font.GothamBold, TextSize = 11, TextXAlignment = Enum.TextXAlignment.Left,
+        TextTruncate = Enum.TextTruncate.AtEnd
     }, card)
 
     create("TextLabel", {
         Position = UDim2.new(0, 14, 0, 25), Size = UDim2.new(1, -30, 0, 18),
         BackgroundTransparency = 1, Text = description, TextColor3 = CONFIG.Secondary,
-        Font = Enum.Font.Gotham, TextSize = 9, TextXAlignment = Enum.TextXAlignment.Left
+        Font = Enum.Font.Gotham, TextSize = 9, TextXAlignment = Enum.TextXAlignment.Left,
+        TextTruncate = Enum.TextTruncate.AtEnd
     }, card)
 
     connect(button.Activated, callback)
@@ -1510,6 +1555,39 @@ local function noSave(...)
             controls[key].nosave = true
         end
     end
+end
+
+local function noReset(...)
+    for _, key in ipairs({ ... }) do
+        if controls[key] then
+            controls[key].noreset = true
+        end
+    end
+end
+
+-- empurra os valores dos sliders pros efeitos quando voce liga um deles
+local function pushLook()
+    local c = controls
+
+    Bloom.Intensity = c.BloomIntensity.get()
+    Bloom.Size = c.BloomSize.get()
+    Bloom.Threshold = c.BloomThreshold.get()
+
+    ColorFX.Saturation = c.Saturation.get()
+    ColorFX.Contrast = c.Contrast.get()
+    ColorFX.Brightness = c.ColorBrightness.get()
+
+    Rays.Spread = c.RaySpread.get()
+
+    DOF.InFocusRadius = c.DOFRadius.get()
+    DOF.NearIntensity = c.DOFNear.get()
+    DOF.FarIntensity = c.DOFFar.get()
+
+    if not (Base.AutoFocus and User.DOF) then
+        DOF.FocusDistance = c.DOFFocus.get()
+    end
+
+    Blur.Size = c.BlurSize.get()
 end
 
 --==================================================
@@ -1526,8 +1604,8 @@ local World = pages.World
 local Chaos = pages.Chaos
 local ConfigPage = pages.Config
 
-addHeader(Home, "Rendering Overview", "JOJO Graphics Overdrive / motor de realismo")
-addHeader(AutoPage, "Auto Engine", "Tudo aqui roda sozinho. Os sliders so ajustam a intensidade.")
+addHeader(Home, "Rendering Overview", "JOJO Graphics Overdrive. Tudo comeca desligado: escolha um preset ou ligue o que quiser.")
+addHeader(AutoPage, "Auto Engine", "Roda sozinho depois que voce sobe o Auto Grade. Os sliders ajustam a intensidade.")
 addHeader(Shadows, "Shadow Engine", "Sombras reais, profundidade, rebote de luz e contato")
 addHeader(Materials, "Material Engine", "Reflexo estilo PBR, chao molhado e materiais 2022")
 addHeader(PostFX, "Post Processing", "Efeitos de camera e imagem cinematografica")
@@ -1552,7 +1630,7 @@ local fpsLabel = create("TextLabel", {
 
 local statusLabel = create("TextLabel", {
     Position = UDim2.new(0, 13, 0, 30), Size = UDim2.new(1, -26, 0, 16),
-    BackgroundTransparency = 1, Text = "REALISM ENGINE ACTIVE", TextColor3 = CONFIG.Secondary,
+    BackgroundTransparency = 1, Text = "TUDO DESLIGADO (graficos originais)", TextColor3 = CONFIG.Secondary,
     Font = Enum.Font.Gotham, TextSize = 9, TextXAlignment = Enum.TextXAlignment.Left
 }, statusCard)
 
@@ -1587,53 +1665,56 @@ end
 
 local Presets = {
     REALISM = {
-        desc = "Pacote de realismo: sombras fundas, reflexo, rebote e vinheta.",
-        v = { BloomIntensity = 0.6, BloomThreshold = 1.1, Saturation = 0.1, Contrast = 0.14,
-            Haze = 0.9, Density = 0.14, ShadowDepth = 0.4, Bounce = 0.5, Reflect = 1.3,
-            Wetness = 0.25, Contact = 0.8, Vignette = 0.35, RayIntensity = 0.07 }
+        desc = "Sombras fundas, reflexo, rebote e vinheta.",
+        v = { BloomIntensity = 0.3, BloomThreshold = 1.5, Saturation = 0.1, Contrast = 0.12,
+            Haze = 0.9, Density = 0.12, ShadowDepth = 0.4, Bounce = 0.5, Reflect = 1.3,
+            Wetness = 0.25, Contact = 0.8, Vignette = 0.35, RayIntensity = 0.06,
+            ForceShadows = true, LightShadows = true }
     },
     CINEMATIC = {
-        desc = "Bloom, profundidade atmosferica e cores de cinema.",
-        v = { BloomIntensity = 0.8, BloomSize = 32, BloomThreshold = 1, Saturation = 0.12,
-            Contrast = 0.12, RayIntensity = 0.08, Density = 0.12, Haze = 1.1, Glare = 0.2 }
+        desc = "Bloom leve, profundidade e cores de cinema.",
+        v = { BloomIntensity = 0.4, BloomSize = 24, BloomThreshold = 1.3, Saturation = 0.12,
+            Contrast = 0.12, RayIntensity = 0.07, Density = 0.12, Haze = 1.1, Glare = 0.2,
+            Vignette = 0.3 }
     },
     VIBRANT = {
-        desc = "Mais saturacao, brilho e cor intensa.",
-        v = { BloomIntensity = 0.7, BloomSize = 24, BloomThreshold = 0.9, Saturation = 0.35,
+        desc = "Mais saturacao e cor intensa.",
+        v = { BloomIntensity = 0.35, BloomSize = 20, BloomThreshold = 1.2, Saturation = 0.35,
             Contrast = 0.1, RayIntensity = 0.05, Density = 0.08, Haze = 0.5 }
     },
     NATURAL = {
         desc = "Melhoria sutil, sem exagero.",
-        v = { BloomIntensity = 0.35, BloomSize = 20, BloomThreshold = 1.25, Saturation = 0.05,
+        v = { BloomIntensity = 0.15, BloomSize = 18, BloomThreshold = 1.6, Saturation = 0.05,
             Contrast = 0.03, RaysEnabled = false, Density = 0.05, Haze = 0.4, Glare = 0 }
     },
     NOIR = {
         desc = "Preto e branco dramatico.",
-        v = { Saturation = -1, Contrast = 0.35, BloomIntensity = 0.4, Haze = 1.5, Density = 0.2,
-            Exposure = -0.2, TintR = 235, TintG = 240, TintB = 255, Vignette = 0.6 }
+        v = { Saturation = -1, Contrast = 0.35, BloomIntensity = 0.2, BloomThreshold = 1.5,
+            Haze = 1.5, Density = 0.2, Exposure = -0.2, TintR = 235, TintG = 240, TintB = 255,
+            Vignette = 0.6 }
     },
     CYBERPUNK = {
-        desc = "Neon roxo, bloom pesado e nevoa densa.",
-        v = { Saturation = 0.5, Contrast = 0.2, BloomIntensity = 1.6, BloomSize = 40,
-            BloomThreshold = 0.7, TintR = 220, TintG = 190, TintB = 255, Haze = 2, Density = 0.25,
-            Glare = 0.5, RayIntensity = 0.12, Wetness = 0.6 }
+        desc = "Neon roxo e nevoa densa.",
+        v = { Saturation = 0.5, Contrast = 0.2, BloomIntensity = 0.8, BloomSize = 32,
+            BloomThreshold = 1.0, TintR = 220, TintG = 190, TintB = 255, Haze = 2, Density = 0.25,
+            Glare = 0.5, RayIntensity = 0.1, Wetness = 0.6, Reflect = 1.2 }
     },
     SUNSET = {
-        desc = "Hora dourada com raios de sol fortes.",
+        desc = "Hora dourada com raios de sol.",
         v = { TintR = 255, TintG = 215, TintB = 175, Saturation = 0.25, Contrast = 0.12,
-            BloomIntensity = 1, BloomSize = 36, BloomThreshold = 0.85, RayIntensity = 0.15,
+            BloomIntensity = 0.5, BloomSize = 28, BloomThreshold = 1.2, RayIntensity = 0.12,
             Haze = 1.5, Glare = 0.6, Density = 0.18 }
     },
     HORROR = {
         desc = "Escuro, esverdeado e sufocante.",
         v = { Saturation = -0.35, Contrast = 0.25, ColorBrightness = -0.05, Exposure = -0.6,
-            Density = 0.35, Haze = 3, TintR = 190, TintG = 215, TintB = 200, BloomIntensity = 0.3,
+            Density = 0.35, Haze = 3, TintR = 190, TintG = 215, TintB = 200, BloomIntensity = 0.15,
             RaysEnabled = false, ShadowDepth = 0.6, Vignette = 0.7 }
     },
     FOOD_PORN = {
-        desc = "Tudo parece comida de revista. Quente, suculento, desfocado.",
+        desc = "Tudo parece comida de revista.",
         v = { TintR = 255, TintG = 235, TintB = 205, Saturation = 0.4, Contrast = 0.15,
-            BloomIntensity = 1, BloomSize = 28, BloomThreshold = 0.85, DOFEnabled = true,
+            BloomIntensity = 0.45, BloomSize = 24, BloomThreshold = 1.2, DOFEnabled = true,
             DOFRadius = 20, DOFNear = 0.15, DOFFar = 0.35, Haze = 0.3, Density = 0.05 }
     }
 }
@@ -1652,6 +1733,17 @@ local function resetLook()
     for key, default in pairs(Defaults) do
         setControl(key, default)
     end
+
+    for key, value in pairs(LookOn) do
+        setControl(key, value)
+    end
+
+    for key, value in pairs(LookReset) do
+        setControl(key, value)
+    end
+
+    setControl("ForceShadows", false)
+    setControl("LightShadows", false)
 end
 
 local function applyPreset(name)
@@ -1667,8 +1759,8 @@ local function applyPreset(name)
         setControl(key, value)
     end
 
-    local label = string.gsub(name, "_", " ")
-    setStatus("ACTIVE PRESET: " .. label)
+    local label = (string.gsub(name, "_", " "))
+    setStatus("PRESET ATIVO: " .. label)
     notify("Preset: " .. label, CONFIG.Accent2)
 end
 
@@ -1685,7 +1777,7 @@ autoLive.TextColor3 = CONFIG.Text
 
 addSection(AutoPage, "Auto Grade (sol / interior)")
 
-addSlider(AutoPage, "AutoStrength", "Auto Grade Strength", 0, 1.5, Base.AutoStrength, 0.05, function(v)
+addSlider(AutoPage, "AutoStrength", "Auto Grade Strength (0 = off)", 0, 1.5, Base.AutoStrength, 0.05, function(v)
     Base.AutoStrength = v
 end)
 
@@ -1722,20 +1814,16 @@ addInfo(AutoPage, "Se o FPS medio ficar abaixo do alvo, o script desliga DOF, co
 
 addSection(Shadows, "Native shadow rendering")
 
-addToggle(Shadows, "GlobalShadows", "Global Shadows", true, function(v)
+addToggle(Shadows, "GlobalShadows", "Global Shadows", safeGet(Lighting, "GlobalShadows", true), function(v)
     safeSet(Lighting, "GlobalShadows", v)
 end)
 
-addToggle(Shadows, "PrioritizeQuality", "Prioritize Lighting Quality", true, function(v)
+addToggle(Shadows, "PrioritizeQuality", "Prioritize Lighting Quality", safeGet(Lighting, "PrioritizeLightingQuality", true), function(v)
     safeSet(Lighting, "PrioritizeLightingQuality", v)
 end)
 
 addSlider(Shadows, "ShadowSoftness", "Shadow Softness", 0, 1, Defaults.ShadowSoftness, 0.01, function(v)
     Base.ShadowSoftness = v
-end)
-
-addSlider(Shadows, "AO", "Ambient Occlusion Intensity", 0, 1, Defaults.AO, 0.01, function(v)
-    safeSet(Lighting, "AmbientOcclusionIntensity", v)
 end)
 
 addSection(Shadows, "Shadow engine")
@@ -1764,7 +1852,7 @@ end)
 
 addSection(Shadows, "Lighting style")
 
-addAction(Shadows, "TRY FUTURE LIGHTING", "Tenta trocar a tecnologia pra Future (melhor sombra).", function()
+addAction(Shadows, "TRY FUTURE LIGHTING", "Tenta trocar pra Future (melhor sombra).", function()
     local ok = tryFuture()
     notify(ok and "Future solicitado (depende do jogo)" or "Future indisponivel aqui",
         ok and CONFIG.Success or CONFIG.Danger)
@@ -1796,7 +1884,7 @@ end)
 
 addSection(Materials, "PBR nativo")
 
-addToggle(Materials, "PBR2022", "Materiais PBR 2022 (nativo)", true, function(v)
+addToggle(Materials, "PBR2022", "Materiais PBR 2022 (nativo)", OriginalUse2022 == true, function(v)
     local ok = setPBRMaterials(v)
     notify(ok and "Materiais atualizados" or "Nao foi possivel alterar neste jogo",
         ok and CONFIG.Success or CONFIG.Danger)
@@ -1822,14 +1910,20 @@ addInfo(Materials, "Cada material recebe um reflexo proprio (metal alto, vidro m
 
 addSection(PostFX, "Bloom engine")
 
-addToggle(PostFX, "BloomEnabled", "Enable Bloom", Defaults.BloomEnabled, function(v) User.Bloom = v end)
+addToggle(PostFX, "BloomEnabled", "Enable Bloom", Defaults.BloomEnabled, function(v)
+    User.Bloom = v
+    if v then pushLook() end
+end)
 addSlider(PostFX, "BloomIntensity", "Bloom Intensity", 0, 3, Defaults.BloomIntensity, 0.05, function(v) Bloom.Intensity = v end)
 addSlider(PostFX, "BloomSize", "Bloom Radius", 0, 56, Defaults.BloomSize, 1, function(v) Bloom.Size = v end)
 addSlider(PostFX, "BloomThreshold", "Bloom Threshold", 0, 2, Defaults.BloomThreshold, 0.05, function(v) Bloom.Threshold = v end)
 
 addSection(PostFX, "Color correction")
 
-addToggle(PostFX, "ColorEnabled", "Enable Color Correction", Defaults.ColorEnabled, function(v) User.Color = v end)
+addToggle(PostFX, "ColorEnabled", "Enable Color Correction", Defaults.ColorEnabled, function(v)
+    User.Color = v
+    if v then pushLook() end
+end)
 addSlider(PostFX, "Saturation", "Saturation", -1, 1, Defaults.Saturation, 0.01, function(v) ColorFX.Saturation = v end)
 addSlider(PostFX, "Contrast", "Contrast", -1, 1, Defaults.Contrast, 0.01, function(v) ColorFX.Contrast = v end)
 addSlider(PostFX, "ColorBrightness", "Color Brightness", -1, 1, Defaults.ColorBrightness, 0.01, function(v) ColorFX.Brightness = v end)
@@ -1842,13 +1936,19 @@ addSlider(PostFX, "TintB", "Tint Blue", 0, 255, Defaults.TintB, 1, function(v) T
 
 addSection(PostFX, "Light scattering")
 
-addToggle(PostFX, "RaysEnabled", "Enable Sun Rays", Defaults.RaysEnabled, function(v) User.Rays = v end)
+addToggle(PostFX, "RaysEnabled", "Enable Sun Rays", Defaults.RaysEnabled, function(v)
+    User.Rays = v
+    if v then pushLook() end
+end)
 addSlider(PostFX, "RayIntensity", "Sun Ray Intensity", 0, 1, Defaults.RayIntensity, 0.01, function(v) Base.RayIntensity = v end)
 addSlider(PostFX, "RaySpread", "Sun Ray Spread", 0, 1, Defaults.RaySpread, 0.01, function(v) Rays.Spread = v end)
 
 addSection(PostFX, "Depth of field")
 
-addToggle(PostFX, "DOFEnabled", "Enable Depth of Field", Defaults.DOFEnabled, function(v) User.DOF = v end)
+addToggle(PostFX, "DOFEnabled", "Enable Depth of Field", Defaults.DOFEnabled, function(v)
+    User.DOF = v
+    if v then pushLook() end
+end)
 addSlider(PostFX, "DOFFocus", "Focus Distance (manual)", 1, 500, Defaults.DOFFocus, 1, function(v) DOF.FocusDistance = v end)
 addSlider(PostFX, "DOFRadius", "Focus Radius", 1, 200, Defaults.DOFRadius, 1, function(v) DOF.InFocusRadius = v end)
 addSlider(PostFX, "DOFNear", "Near Blur", 0, 1, Defaults.DOFNear, 0.01, function(v) DOF.NearIntensity = v end)
@@ -1856,7 +1956,10 @@ addSlider(PostFX, "DOFFar", "Far Blur", 0, 1, Defaults.DOFFar, 0.01, function(v)
 
 addSection(PostFX, "Additional effects")
 
-addToggle(PostFX, "BlurEnabled", "Enable Global Blur", Defaults.BlurEnabled, function(v) User.Blur = v end)
+addToggle(PostFX, "BlurEnabled", "Enable Global Blur", Defaults.BlurEnabled, function(v)
+    User.Blur = v
+    if v then pushLook() end
+end)
 addSlider(PostFX, "BlurSize", "Blur Intensity", 0, 56, Defaults.BlurSize, 1, function(v) Blur.Size = v end)
 
 --==================================================
@@ -1912,19 +2015,19 @@ end)
 
 addSection(World, "Agua")
 
-addSlider(World, "WaterReflect", "Water Reflectance", 0, 1, 0.6, 0.01, function(v) safeSet(Terrain, "WaterReflectance", v) end)
+addSlider(World, "WaterReflect", "Water Reflectance", 0, 1, safeGet(Terrain, "WaterReflectance", 0.2), 0.01, function(v) safeSet(Terrain, "WaterReflectance", v) end)
 addSlider(World, "WaterTrans", "Water Transparency", 0, 1, safeGet(Terrain, "WaterTransparency", 0.3), 0.01, function(v) safeSet(Terrain, "WaterTransparency", v) end)
-addSlider(World, "WaterWave", "Wave Size", 0, 1, 0.25, 0.01, function(v) safeSet(Terrain, "WaterWaveSize", v) end)
-addSlider(World, "WaterSpeed", "Wave Speed", 0, 40, 12, 1, function(v) safeSet(Terrain, "WaterWaveSpeed", v) end)
+addSlider(World, "WaterWave", "Wave Size", 0, 1, safeGet(Terrain, "WaterWaveSize", 0.15), 0.01, function(v) safeSet(Terrain, "WaterWaveSize", v) end)
+addSlider(World, "WaterSpeed", "Wave Speed", 0, 40, safeGet(Terrain, "WaterWaveSpeed", 10), 1, function(v) safeSet(Terrain, "WaterWaveSpeed", v) end)
 
 addSection(World, "Ceu e nuvens")
 
 addToggle(World, "CloudsOn", "Nuvens volumetricas", Base.CloudsOn, function(v) Base.CloudsOn = v end)
-addSlider(World, "CloudCover", "Cloud Cover", 0, 1, 0.45, 0.01, function(v) Clouds.Cover = v end)
-addSlider(World, "CloudDensity", "Cloud Density", 0, 1, 0.55, 0.01, function(v) Clouds.Density = v end)
-addSlider(World, "Stars", "Star Count", 0, 6000, 3500, 100, function(v) safeSet(Sky, "StarCount", v) end)
-addSlider(World, "SunSize", "Sun Size", 0, 60, safeGet(Sky, "SunAngularSize", 11), 1, function(v) safeSet(Sky, "SunAngularSize", v) end)
-addSlider(World, "MoonSize", "Moon Size", 0, 60, safeGet(Sky, "MoonAngularSize", 11), 1, function(v) safeSet(Sky, "MoonAngularSize", v) end)
+addSlider(World, "CloudCover", "Cloud Cover", 0, 1, Clouds.Cover, 0.01, function(v) Clouds.Cover = v end)
+addSlider(World, "CloudDensity", "Cloud Density", 0, 1, Clouds.Density, 0.01, function(v) Clouds.Density = v end)
+addSlider(World, "Stars", "Star Count", 0, 6000, Sky and Sky.StarCount or 3000, 100, function(v) safeSet(ensureSky(), "StarCount", v) end)
+addSlider(World, "SunSize", "Sun Size", 0, 60, Sky and Sky.SunAngularSize or 21, 1, function(v) safeSet(ensureSky(), "SunAngularSize", v) end)
+addSlider(World, "MoonSize", "Moon Size", 0, 60, Sky and Sky.MoonAngularSize or 11, 1, function(v) safeSet(ensureSky(), "MoonAngularSize", v) end)
 
 addSection(World, "Tools")
 
@@ -1944,6 +2047,8 @@ addToggle(World, "Fullbright", "Fullbright", false, function(v)
             fullbrightBackup = nil
         end
 
+        lastW.Ambient = nil
+        lastW.OutdoorAmbient = nil
         applyAmbient()
     end
 end)
@@ -2003,19 +2108,32 @@ addAction(World, "NEUTRAL ATMOSPHERE", "Cores naturais.", function()
     notify("Mood: neutral", CONFIG.Success)
 end, CONFIG.Success)
 
+addAction(World, "ORIGINAL ATMOSPHERE", "Volta a luz e cor do jogo.", function()
+    setMood(OrigAmbient, OrigOutdoor, AtmosOrig.Color, AtmosOrig.Decay)
+    notify("Mood: original", CONFIG.Secondary)
+end, CONFIG.Secondary)
+
 --==================================================
 -- CHAOS PAGE
 --==================================================
 
 addSection(Chaos, "Cores malucas")
 
-addToggle(Chaos, "Rainbow", "Rainbow Tint", false, function(v) Flags.Rainbow = v end)
+addToggle(Chaos, "Rainbow", "Rainbow Tint (liga Color Correction)", false, function(v)
+    Flags.Rainbow = v
+
+    if v then
+        setControl("ColorEnabled", true)
+    end
+end)
 addSlider(Chaos, "RainbowSpeed", "Rainbow Speed", 0.01, 1, Tuning.RainbowSpeed, 0.01, function(v) Tuning.RainbowSpeed = v end)
 
 addToggle(Chaos, "Disco", "Disco Ambient (luz muda de cor)", false, function(v)
     Flags.Disco = v
 
     if not v then
+        lastW.Ambient = nil
+        lastW.OutdoorAmbient = nil
         applyAmbient()
     end
 end)
@@ -2024,16 +2142,18 @@ addSlider(Chaos, "DiscoSpeed", "Disco Speed", 0.01, 1, Tuning.DiscoSpeed, 0.01, 
 
 addSection(Chaos, "Pulso & tremor")
 
-addToggle(Chaos, "Pulse", "Bloom Pulse (batida)", false, function(v)
+addToggle(Chaos, "Pulse", "Bloom Pulse (liga Bloom)", false, function(v)
     Flags.Pulse = v
 
-    if not v then
+    if v then
+        setControl("BloomEnabled", true)
+    else
         Bloom.Intensity = controls.BloomIntensity.get()
     end
 end)
 
 addSlider(Chaos, "PulseSpeed", "Pulse Speed", 0.5, 12, Tuning.PulseSpeed, 0.1, function(v) Tuning.PulseSpeed = v end)
-addSlider(Chaos, "PulseAmp", "Pulse Strength", 0.1, 2, Tuning.PulseAmp, 0.05, function(v) Tuning.PulseAmp = v end)
+addSlider(Chaos, "PulseAmp", "Pulse Strength", 0.05, 2, Tuning.PulseAmp, 0.05, function(v) Tuning.PulseAmp = v end)
 addToggle(Chaos, "Shake", "Camera Shake (terremoto)", false, function(v) Flags.Shake = v end)
 addSlider(Chaos, "ShakeAmount", "Shake Strength", 0.05, 3, Tuning.ShakeAmount, 0.05, function(v) Tuning.ShakeAmount = v end)
 
@@ -2044,8 +2164,12 @@ addAction(Chaos, "SURPREENDA-ME", "Escolhe um preset aleatorio.", function()
 end, CONFIG.Danger)
 
 addAction(Chaos, "CAOS TOTAL", "Randomiza varios sliders de uma vez.", function()
-    setControl("BloomIntensity", math.random() * 2.5)
-    setControl("BloomSize", math.random(8, 56))
+    setControl("BloomEnabled", true)
+    setControl("ColorEnabled", true)
+    setControl("RaysEnabled", true)
+    setControl("AtmosEnabled", true)
+    setControl("BloomIntensity", math.random() * 1)
+    setControl("BloomSize", math.random(8, 40))
     setControl("Saturation", math.random() * 1.4 - 0.4)
     setControl("Contrast", math.random() * 0.6 - 0.1)
     setControl("TintR", math.random(120, 255))
@@ -2055,12 +2179,14 @@ addAction(Chaos, "CAOS TOTAL", "Randomiza varios sliders de uma vez.", function(
     setControl("Density", math.random() * 0.4)
     setControl("RayIntensity", math.random() * 0.3)
     setControl("Wetness", math.random())
-    setStatus("ACTIVE: CAOS TOTAL")
+    setStatus("ATIVO: CAOS TOTAL")
     notify("CAOS TOTAL ativado", CONFIG.Danger)
 end, CONFIG.Danger)
 
 noSave("Rainbow", "RainbowSpeed", "Disco", "DiscoSpeed", "Pulse", "PulseSpeed", "PulseAmp",
-    "Shake", "ShakeAmount", "FreezeTime", "Fullbright", "NoFog", "FOVToggle", "FOV")
+    "Shake", "ShakeAmount", "FreezeTime", "Fullbright", "NoFog", "FOVToggle", "FOV", "ClockTime")
+
+noReset("ClockTime")
 
 --==================================================
 -- OVERVIEW: PRESETS
@@ -2069,7 +2195,7 @@ noSave("Rainbow", "RainbowSpeed", "Disco", "DiscoSpeed", "Pulse", "PulseSpeed", 
 addSection(Home, "Visual presets")
 
 for _, name in ipairs(PresetOrder) do
-    addAction(Home, string.gsub(name, "_", " "), Presets[name].desc, function()
+    addAction(Home, (string.gsub(name, "_", " ")), Presets[name].desc, function()
         applyPreset(name)
     end)
 end
@@ -2152,19 +2278,19 @@ end
 
 addSection(ConfigPage, "Sistema")
 
-addAction(ConfigPage, "RESET TO JGO DEFAULT", "Religa o motor e volta tudo pro padrao do JGO.", function()
+addAction(ConfigPage, "RESET (TUDO DESLIGADO)", "Religa o motor e desliga todos os efeitos.", function()
     resetAll()
 end, CONFIG.Warning)
 
-addAction(ConfigPage, "RESTORE ORIGINAL GRAPHICS", "Pausa o motor e devolve os graficos originais do jogo.", function()
+addAction(ConfigPage, "RESTORE ORIGINAL GRAPHICS", "Pausa o motor e devolve os graficos do jogo.", function()
     restoreOriginal()
 end, CONFIG.Danger)
 
-addAction(ConfigPage, "UNLOAD JGO", "Restaura o jogo e remove o script por completo.", function()
+addAction(ConfigPage, "UNLOAD JGO", "Restaura o jogo e remove o script.", function()
     unload()
 end, CONFIG.Danger)
 
-addInfo(ConfigPage, "Atalho: RightShift esconde/mostra a janela.")
+addInfo(ConfigPage, "Atalho: RightShift abre/fecha a gaveta.")
 
 --==================================================
 -- RESTORE / RESET / UNLOAD
@@ -2183,6 +2309,8 @@ restoreOriginal = function()
         end
     end
 
+    resyncL()
+
     for name, effect in pairs(Effects) do
         if effect and effect.Parent then
             for property, value in pairs(EffectBackup[name]) do
@@ -2190,16 +2318,10 @@ restoreOriginal = function()
                     safeSet(effect, property, value)
                 end
             end
-
-            if CreatedEffects[name] then
-                if name == "JGO_Atmosphere" then
-                    effect.Density, effect.Haze, effect.Glare = 0, 0, 0
-                else
-                    safeSet(effect, "Enabled", false)
-                end
-            end
         end
     end
+
+    atmosActive = false
 
     for property, value in pairs(WaterBackup) do
         if value ~= nil then safeSet(Terrain, property, value) end
@@ -2209,10 +2331,10 @@ restoreOriginal = function()
         safeSet(Clouds, property, value)
     end
 
-    if cloudsCreated then Clouds.Enabled = false end
-
-    for property, value in pairs(SkyBackup) do
-        safeSet(Sky, property, value)
+    if Sky and SkyBackup then
+        for property, value in pairs(SkyBackup) do
+            safeSet(Sky, property, value)
+        end
     end
 
     if OriginalUse2022 ~= nil then setPBRMaterials(OriginalUse2022) end
@@ -2221,24 +2343,36 @@ restoreOriginal = function()
     clearContacts()
     updateVignette()
 
-    setStatus("ORIGINAL GRAPHICS RESTORED (motor pausado)")
+    setStatus("GRAFICOS ORIGINAIS (motor pausado)")
     notify("Graficos originais restaurados", CONFIG.Warning)
 end
 
 resetAll = function()
     Flags.Running = true
-    setTier(3)
+
+    AmbientBase.Ambient = OrigAmbient
+    AmbientBase.Outdoor = OrigOutdoor
+    AtmosBase.Color = AtmosOrig.Color
+    AtmosBase.Decay = AtmosOrig.Decay
 
     for _, control in pairs(controls) do
-        control.set(control.default)
+        if not control.noreset then
+            control.set(control.default)
+        end
     end
 
-    setPBRMaterials(true)
-    pbrReset(false)
-    requestRescan(0.1)
+    setTier(3)
+
+    if OriginalUse2022 ~= nil then setPBRMaterials(OriginalUse2022) end
+
+    if scanActive then
+        requestRescan(0.1)
+    end
+
     updateVignette()
-    setStatus("JGO DEFAULT RESTORED")
-    notify("Motor religado e resetado", CONFIG.Success)
+    refreshFX()
+    setStatus("TUDO DESLIGADO (graficos originais)")
+    notify("Motor religado e tudo desligado", CONFIG.Success)
 end
 
 unload = function()
@@ -2251,13 +2385,13 @@ unload = function()
     end
 
     if cloudsCreated then Clouds:Destroy() end
-    if skyCreated then Sky:Destroy() end
+    if skyCreated and Sky then Sky:Destroy() end
 
     if OriginalTechnology ~= nil then
         pcall(function() Lighting.Technology = OriginalTechnology end)
     end
 
-    pbrReset(true, true)
+    MenuBlur:Destroy()
     contactFolder:Destroy()
 
     for _, connection in ipairs(connections) do
@@ -2274,55 +2408,62 @@ end
 env.JGO_Unload = unload
 
 --==================================================
--- MINIMIZAR / FECHAR / ATALHO
+-- GAVETA (drawer) + BLUR DE FUNDO
 --==================================================
 
-local minimized = false
+local BLUR_SIZE = 20
+local isOpen = false
+local openToken = 0
 
-connect(Minimize.Activated, function()
-    minimized = not minimized
-
-    Sidebar.Visible = not minimized
-    Content.Visible = not minimized
-
-    tween(Main, 0.2, {
-        Size = minimized and UDim2.fromOffset(windowWidth, 48) or UDim2.fromOffset(windowWidth, windowHeight)
-    })
-end)
-
-local reopen = create("TextButton", {
-    AnchorPoint = Vector2.new(1, 1),
-    Position = UDim2.new(1, -18, 1, -20),
-    Size = UDim2.fromOffset(52, 52),
+local handle = create("TextButton", {
+    AnchorPoint = Vector2.new(1, 0.5),
+    Position = UDim2.new(1, 6, 0.5, 0),
+    Size = UDim2.fromOffset(30, 96),
     BackgroundColor3 = CONFIG.Accent,
-    Text = "JGO",
+    Text = "<",
     TextColor3 = Color3.new(1, 1, 1),
     Font = Enum.Font.GothamBold,
-    TextSize = 13,
-    Visible = false,
-    AutoButtonColor = false
+    TextSize = 20,
+    AutoButtonColor = false,
+    ZIndex = 5,
+    Visible = not CONFIG.StartOpen
 }, screen)
 
-corner(reopen, 16)
-stroke(reopen, CONFIG.Accent2, 0.4)
+corner(handle, 12)
+stroke(handle, CONFIG.Accent2, 0.4)
 
-local function setVisible(visible)
-    Main.Visible = visible
-    reopen.Visible = not visible
+local function setDrawer(open)
+    isOpen = open
+    openToken += 1
+    local token = openToken
+
+    if open then
+        Main.Visible = true
+        handle.Visible = true
+        MenuBlur.Enabled = true
+        tween(Main, 0.6, { Position = OPEN_POS }, Enum.EasingStyle.Exponential)
+        tween(MenuBlur, 0.5, { Size = BLUR_SIZE }, Enum.EasingStyle.Quad)
+        tween(handle, 0.3, { Position = UDim2.new(1, 40, 0.5, 0) })
+    else
+        tween(Main, 0.45, { Position = CLOSED_POS }, Enum.EasingStyle.Quint)
+        tween(MenuBlur, 0.4, { Size = 0 }, Enum.EasingStyle.Quad)
+        tween(handle, 0.5, { Position = UDim2.new(1, 6, 0.5, 0) }, Enum.EasingStyle.Back)
+
+        task.delay(0.5, function()
+            if openToken == token then
+                Main.Visible = false
+                MenuBlur.Enabled = false
+            end
+        end)
+    end
 end
 
-connect(Close.Activated, function()
-    setVisible(false)
-    notify("Janela escondida (RightShift ou botao JGO)", CONFIG.Secondary)
-end)
-
-connect(reopen.Activated, function()
-    setVisible(true)
-end)
+connect(Close.Activated, function() setDrawer(false) end)
+connect(handle.Activated, function() setDrawer(true) end)
 
 connect(UIS.InputBegan, function(input, processed)
     if not processed and input.KeyCode == CONFIG.ToggleKey then
-        setVisible(not Main.Visible)
+        setDrawer(not isOpen)
     end
 end)
 
@@ -2388,13 +2529,15 @@ connect(RunService.RenderStepped, function(dt)
     end
 
     if Flags.Running then
-        -- amostragem (raycasts) a ~7Hz
         if filterTimer >= 0.5 then
             filterTimer = 0
             rebuildFilter()
         end
 
-        if sampleTimer >= 0.15 then
+        -- raycasts so quando algo automatico precisa deles
+        local needSample = Base.AutoStrength > 0 or (User.DOF and Base.AutoFocus)
+
+        if needSample and sampleTimer >= 0.15 then
             sampleTimer = 0
             stepSample()
         end
@@ -2445,7 +2588,7 @@ connect(RunService.RenderStepped, function(dt)
     end
 
     -- painel ao vivo
-    if uiTimer >= 0.25 and AutoPage.Visible then
+    if uiTimer >= 0.25 and isOpen and AutoPage.Visible then
         uiTimer = 0
 
         autoLive.Text = string.format(
@@ -2496,7 +2639,6 @@ end)
 -- varredura de materiais/sombras em fatias de 3ms por frame
 connect(RunService.Heartbeat, function()
     stepScan()
-    stepPBR()
 end)
 
 --==================================================
@@ -2505,13 +2647,15 @@ end)
 
 switchPage("Overview")
 
-tween(MainScale, 0.3, { Scale = 1 }, Enum.EasingStyle.Back)
+if CONFIG.StartOpen then
+    setDrawer(true)
+end
 
-task.delay(0.4, function()
-    notify("JGO Overdrive " .. CONFIG.Version .. " carregado", CONFIG.Success)
+task.delay(0.5, function()
+    notify("JGO Overdrive " .. CONFIG.Version .. " carregado (tudo desligado)", CONFIG.Success)
 end)
 
 print("================================")
 print("JOJO GRAPHICS OVERDRIVE " .. CONFIG.Version)
-print("Realism Engine ativo | RightShift = esconder/mostrar")
+print("Tudo desligado | RightShift = abrir/fechar gaveta")
 print("================================")
