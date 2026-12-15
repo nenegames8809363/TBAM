@@ -1,6 +1,8 @@
 --[[
     JOJO GRAPHICS OVERDRIVE
-    Version 0.7 - LIQUID GLASS EDITION
+    Version 0.8 - OPTIMIZER EDITION
+
+    Botao OPT no topo: troca o menu pro tema verde e abre as abas de otimizacao.
 
     Tudo roda SO no seu client (nada replica pro servidor nem pros outros jogadores).
 
@@ -43,8 +45,8 @@ end
 --==================================================
 
 local CONFIG = {
-    Version = "0.7",
-    ConfigFile = "JGO_Overdrive_Config_v07.json",
+    Version = "0.8",
+    ConfigFile = "JGO_Overdrive_Config_v08.json",
     ToggleKey = Enum.KeyCode.RightShift,
     StartOpen = true, -- false = a gaveta comeca fechada
 
@@ -1131,6 +1133,510 @@ local function setTier(tier)
 end
 
 --==================================================
+-- OTIMIZADOR (tudo local e reversivel)
+--==================================================
+
+local OPT = {
+    f = { noshadows = false, lightshadows = false, flat = false, textures = false,
+        particles = false, lights = false, hideall = false, hideacc = false },
+    hideDist = 0,
+    bk = setmetatable({}, { __mode = "k" }),
+    hidden = setmetatable({}, { __mode = "k" }),
+    removed = {}, postBk = {}, atmoBk = {},
+    src = {}, idx = 1, rescanAt = nil, active = false,
+    state = {}, postOn = false,
+    auto = false, autoTarget = 25, autoLow = 0, stage = 0,
+    acc = 0, hacc = 0
+}
+
+function OPT.get(inst)
+    local b = OPT.bk[inst]
+
+    if not b then
+        b = {}
+        OPT.bk[inst] = b
+    end
+
+    return b
+end
+
+function OPT.process(inst)
+    if not inst.Parent then
+        return
+    end
+
+    local f = OPT.f
+
+    if inst:IsA("BasePart") then
+        if inst.ClassName == "Terrain" or inst:IsDescendantOf(contactFolder) or inst.Parent == CL.folder then
+            return
+        end
+
+        if inst.Parent:FindFirstChildOfClass("Humanoid") or inst:FindFirstAncestorOfClass("Accessory") then
+            return
+        end
+
+        local b = OPT.get(inst)
+
+        if b.cast == nil then
+            b.cast = inst.CastShadow
+            b.mat = inst.Material
+            b.refl = inst.Reflectance
+        end
+
+        local wantCast = b.cast and not f.noshadows
+
+        if inst.CastShadow ~= wantCast then
+            inst.CastShadow = wantCast
+        end
+
+        local m = b.mat
+        local flat = f.flat and m ~= Enum.Material.Glass and m ~= Enum.Material.Neon and m ~= Enum.Material.ForceField
+
+        local wantMat = flat and Enum.Material.SmoothPlastic or b.mat
+        local wantRefl = flat and 0 or b.refl
+
+        if inst.Material ~= wantMat then
+            inst.Material = wantMat
+        end
+
+        if inst.Reflectance ~= wantRefl then
+            inst.Reflectance = wantRefl
+        end
+
+    elseif inst:IsA("Decal") or inst:IsA("Texture") then
+        local model = inst:FindFirstAncestorOfClass("Model")
+
+        if model and model:FindFirstChildOfClass("Humanoid") then
+            return
+        end
+
+        local b = OPT.get(inst)
+
+        if b.tr == nil then
+            b.tr = inst.Transparency
+        end
+
+        local want = f.textures and 1 or b.tr
+
+        if inst.Transparency ~= want then
+            inst.Transparency = want
+        end
+
+    elseif inst:IsA("SurfaceAppearance") then
+        if f.textures then
+            local b = OPT.get(inst)
+            b.parent = inst.Parent
+            table.insert(OPT.removed, inst)
+            inst.Parent = nil
+        end
+
+    elseif inst:IsA("ParticleEmitter") or inst:IsA("Trail") or inst:IsA("Beam")
+        or inst:IsA("Fire") or inst:IsA("Smoke") or inst:IsA("Sparkles") then
+        local b = OPT.get(inst)
+
+        if b.en == nil then
+            b.en = inst.Enabled
+        end
+
+        local want = b.en and not f.particles
+
+        if inst.Enabled ~= want then
+            inst.Enabled = want
+        end
+
+    elseif inst:IsA("Light") then
+        local b = OPT.get(inst)
+
+        if b.en == nil then
+            b.en = inst.Enabled
+            b.sh = inst.Shadows
+        end
+
+        local wantEn = b.en and not f.lights
+        local wantSh = b.sh and not f.lightshadows
+
+        if inst.Enabled ~= wantEn then
+            inst.Enabled = wantEn
+        end
+
+        if inst.Shadows ~= wantSh then
+            inst.Shadows = wantSh
+        end
+    end
+end
+
+function OPT.restoreInst(inst, b)
+    if not inst.Parent then
+        return
+    end
+
+    if b.cast ~= nil then
+        inst.CastShadow = b.cast
+        inst.Material = b.mat
+        inst.Reflectance = b.refl
+    elseif b.tr ~= nil then
+        inst.Transparency = b.tr
+    elseif b.en ~= nil then
+        inst.Enabled = b.en
+
+        if b.sh ~= nil then
+            inst.Shadows = b.sh
+        end
+    end
+end
+
+function OPT.restoreSA()
+    for _, inst in ipairs(OPT.removed) do
+        local b = OPT.bk[inst]
+
+        if b and b.parent and b.parent.Parent then
+            inst.Parent = b.parent
+        end
+    end
+
+    OPT.removed = {}
+end
+
+function OPT.rescan(delay)
+    OPT.active = true
+    OPT.rescanAt = os.clock() + (delay or 0.3)
+end
+
+function OPT.stepScan()
+    if OPT.rescanAt and os.clock() >= OPT.rescanAt then
+        OPT.rescanAt = nil
+        OPT.src = workspace:GetDescendants()
+        OPT.idx = 1
+    end
+
+    local src = OPT.src
+
+    if OPT.idx > #src then
+        if #src > 0 then
+            OPT.src = {}
+            OPT.idx = 1
+        end
+
+        return
+    end
+
+    local t0 = os.clock()
+
+    while OPT.idx <= #src and os.clock() - t0 < 0.003 do
+        local inst = src[OPT.idx]
+        OPT.idx += 1
+        pcall(OPT.process, inst)
+    end
+end
+
+connect(workspace.DescendantAdded, function(inst)
+    if OPT.active then
+        table.insert(OPT.src, inst)
+    end
+end)
+
+-- opcoes globais (cada uma lembra o valor original)
+
+function OPT.quality(v)
+    v = math.floor(v)
+
+    if v <= 0 and not OPT.state.q then
+        return true
+    end
+
+    if OPT.origQ == nil then
+        pcall(function() OPT.origQ = settings().Rendering.QualityLevel end)
+    end
+
+    local ok = pcall(function()
+        if v <= 0 then
+            settings().Rendering.QualityLevel = OPT.origQ
+        else
+            settings().Rendering.QualityLevel = Enum.QualityLevel[string.format("Level%02d", v)]
+        end
+    end)
+
+    OPT.state.q = v > 0
+    return ok
+end
+
+function OPT.tech(on)
+    if not on and not OPT.state.tech then
+        return true
+    end
+
+    local target = on and Enum.Technology.Compatibility or OriginalTechnology
+
+    if not target then
+        return false
+    end
+
+    local ok = pcall(function() Lighting.Technology = target end)
+
+    if not ok and typeof(sethiddenproperty) == "function" then
+        ok = pcall(sethiddenproperty, Lighting, "Technology", target)
+    end
+
+    OPT.state.tech = on and ok
+    return ok
+end
+
+function OPT.gshadows(on)
+    if not on and not OPT.state.gs then
+        return
+    end
+
+    if on then
+        safeSet(Lighting, "GlobalShadows", false)
+    else
+        safeSet(Lighting, "GlobalShadows", OriginalLighting.GlobalShadows ~= false)
+    end
+
+    OPT.state.gs = on
+end
+
+function OPT.postfx(on)
+    if on then
+        local ours = {}
+
+        for _, effect in pairs(Effects) do
+            ours[effect] = true
+        end
+
+        local function strip(container)
+            for _, e in ipairs(container:GetChildren()) do
+                if not ours[e] and e.Name ~= "JGO_MenuBlur" then
+                    if e:IsA("PostEffect") then
+                        if OPT.postBk[e] == nil then
+                            OPT.postBk[e] = e.Enabled
+                        end
+
+                        e.Enabled = false
+                    elseif e:IsA("Atmosphere") then
+                        if OPT.atmoBk[e] == nil then
+                            OPT.atmoBk[e] = { e.Density, e.Haze }
+                        end
+
+                        e.Density = 0
+                        e.Haze = 0
+                    end
+                end
+            end
+        end
+
+        strip(Lighting)
+
+        if workspace.CurrentCamera then
+            strip(workspace.CurrentCamera)
+        end
+    else
+        for e, v in pairs(OPT.postBk) do
+            if e.Parent then e.Enabled = v end
+        end
+
+        for e, v in pairs(OPT.atmoBk) do
+            if e.Parent then
+                e.Density = v[1]
+                e.Haze = v[2]
+            end
+        end
+
+        table.clear(OPT.postBk)
+        table.clear(OPT.atmoBk)
+    end
+end
+
+function OPT.water(on)
+    if not on and not OPT.state.water then
+        return
+    end
+
+    if on then
+        safeSet(Terrain, "WaterWaveSize", 0)
+        safeSet(Terrain, "WaterWaveSpeed", 0)
+        safeSet(Terrain, "WaterReflectance", 0)
+    else
+        for property, value in pairs(WaterBackup) do
+            if value ~= nil then safeSet(Terrain, property, value) end
+        end
+    end
+
+    OPT.state.water = on
+end
+
+function OPT.decor(on)
+    if not on and not OPT.state.decor then
+        return true
+    end
+
+    if OPT.origDecor == nil then
+        OPT.origDecor = safeGet(Terrain, "Decoration", true)
+    end
+
+    local value = false
+
+    if not on then
+        value = OPT.origDecor
+    end
+
+    local ok = pcall(function() Terrain.Decoration = value end)
+
+    if not ok and typeof(sethiddenproperty) == "function" then
+        ok = pcall(sethiddenproperty, Terrain, "Decoration", value)
+    end
+
+    OPT.state.decor = on and ok
+    return ok
+end
+
+function OPT.reverb(on)
+    if not on and not OPT.state.rev then
+        return
+    end
+
+    local service = game:GetService("SoundService")
+
+    if OPT.origRev == nil then
+        OPT.origRev = safeGet(service, "AmbientReverb", Enum.ReverbType.NoReverb)
+    end
+
+    safeSet(service, "AmbientReverb", on and Enum.ReverbType.NoReverb or OPT.origRev)
+    OPT.state.rev = on
+end
+
+-- esconder outros jogadores (so no seu client)
+function OPT.stepHide()
+    local f = OPT.f
+    local active = f.hideall or f.hideacc or OPT.hideDist > 0
+
+    if not active and not next(OPT.hidden) then
+        return
+    end
+
+    local camera = workspace.CurrentCamera
+    local camPos = camera and camera.CFrame.Position or Vector3.zero
+
+    for _, plr in ipairs(Players:GetPlayers()) do
+        local char = plr ~= Player and plr.Character
+
+        if char then
+            local hrp = char:FindFirstChild("HumanoidRootPart")
+            local far = OPT.hideDist > 0 and hrp and (hrp.Position - camPos).Magnitude > OPT.hideDist
+            local hideAll = active and (f.hideall or far)
+
+            for _, d in ipairs(char:GetDescendants()) do
+                if d:IsA("BasePart") then
+                    local want = 0
+
+                    if hideAll then
+                        want = 1
+                    elseif f.hideacc and d:FindFirstAncestorOfClass("Accessory") then
+                        want = 1
+                    end
+
+                    if d.LocalTransparencyModifier ~= want then
+                        d.LocalTransparencyModifier = want
+                        OPT.hidden[d] = want == 1 or nil
+                    end
+                end
+            end
+        end
+    end
+end
+
+function OPT.tick(dt, fps)
+    OPT.hacc += dt
+
+    if OPT.hacc >= 0.5 then
+        OPT.hacc = 0
+        pcall(OPT.stepHide)
+    end
+
+    OPT.acc += dt
+
+    if OPT.acc < 1 then
+        return
+    end
+
+    OPT.acc = 0
+
+    if OPT.postOn then
+        pcall(OPT.postfx, true)
+    end
+
+    if OPT.auto and os.clock() - startClock > 8 then
+        if fps < OPT.autoTarget then
+            OPT.autoLow += 1
+        else
+            OPT.autoLow = 0
+        end
+
+        if OPT.autoLow >= 5 and OPT.stage < 3 then
+            local names = { "LEVE", "MEDIO", "ULTRA" }
+
+            OPT.autoLow = 0
+            OPT.stage += 1
+            OPT.preset(names[OPT.stage])
+            notify("Auto Boost: perfil " .. names[OPT.stage], CONFIG.Warning)
+        end
+    end
+end
+
+function OPT.analyze()
+    local c = { parts = 0, mesh = 0, decals = 0, fx = 0, lights = 0, pbr = 0 }
+
+    for _, d in ipairs(workspace:GetDescendants()) do
+        if d:IsA("BasePart") then
+            c.parts += 1
+
+            if d:IsA("MeshPart") then
+                c.mesh += 1
+            end
+        elseif d:IsA("Decal") or d:IsA("Texture") then
+            c.decals += 1
+        elseif d:IsA("ParticleEmitter") or d:IsA("Trail") or d:IsA("Beam")
+            or d:IsA("Fire") or d:IsA("Smoke") or d:IsA("Sparkles") then
+            c.fx += 1
+        elseif d:IsA("Light") then
+            c.lights += 1
+        elseif d:IsA("SurfaceAppearance") then
+            c.pbr += 1
+        end
+    end
+
+    return c
+end
+
+function OPT.shutdown()
+    for inst, b in pairs(OPT.bk) do
+        pcall(OPT.restoreInst, inst, b)
+    end
+
+    OPT.restoreSA()
+    OPT.postOn = false
+    OPT.postfx(false)
+    OPT.gshadows(false)
+    OPT.tech(false)
+    OPT.quality(0)
+    OPT.water(false)
+    OPT.decor(false)
+    OPT.reverb(false)
+
+    for part in pairs(OPT.hidden) do
+        pcall(function() part.LocalTransparencyModifier = 0 end)
+    end
+
+    table.clear(OPT.hidden)
+
+    for key in pairs(OPT.f) do
+        OPT.f[key] = false
+    end
+
+    OPT.hideDist = 0
+end
+
+--==================================================
 -- GUI ROOT
 --==================================================
 
@@ -1284,6 +1790,7 @@ K.glassStroke(Main, 0.45)
 -- reflexo de luz no topo do vidro
 do
     local gloss = create("Frame", {
+        Name = "Gloss",
         Size = UDim2.fromScale(1, 0.5),
         BackgroundColor3 = Color3.new(1, 1, 1),
         BorderSizePixel = 0,
@@ -1325,7 +1832,8 @@ local LineGradient = create("UIGradient", {
 
 create("TextLabel", {
     Position = UDim2.new(0, 15, 0, 0),
-    Size = UDim2.new(1, -110, 1, 0),
+    Size = UDim2.new(1, -150, 1, 0),
+    TextTruncate = Enum.TextTruncate.AtEnd,
     BackgroundTransparency = 1,
     Text = "JGO  /  OVERDRIVE",
     TextColor3 = CONFIG.Text,
@@ -1361,6 +1869,25 @@ local Close = create("TextButton", {
 
 corner(Close, 7)
 
+K.modeBtn = create("TextButton", {
+    AnchorPoint = Vector2.new(1, 0.5),
+    Position = UDim2.new(1, -94, 0.5, 0),
+    Size = UDim2.fromOffset(40, 22),
+    BackgroundColor3 = Color3.new(1, 1, 1),
+    BackgroundTransparency = 0.86,
+    Text = "OPT",
+    TextColor3 = CONFIG.Accent,
+    Font = Enum.Font.GothamBold,
+    TextSize = 10,
+    AutoButtonColor = false
+}, Topbar)
+
+corner(K.modeBtn, 8)
+
+connect(K.modeBtn.Activated, function()
+    K.setMode(K.mode == "opt" and "gfx" or "opt")
+end)
+
 --==================================================
 -- SIDEBAR / PAGES
 --==================================================
@@ -1394,21 +1921,27 @@ create("UIPadding", {
 }, Sidebar)
 
 local Navigation = {
-    { "Overview", "HOME" },
-    { "Auto", "AUTO" },
-    { "Shadows", "SHADOWS" },
-    { "Materials", "MATERIALS" },
-    { "PostFX", "POST FX" },
-    { "Atmosphere", "ATMOS" },
-    { "World", "WORLD" },
-    { "Chaos", "CHAOS" },
-    { "Config", "CONFIG" }
+    { "Overview", "HOME", "gfx" },
+    { "Auto", "AUTO", "gfx" },
+    { "Shadows", "SHADOWS", "gfx" },
+    { "Materials", "MATERIALS", "gfx" },
+    { "PostFX", "POST FX", "gfx" },
+    { "Atmosphere", "ATMOS", "gfx" },
+    { "World", "WORLD", "gfx" },
+    { "Chaos", "CHAOS", "gfx" },
+    { "OptBoost", "BOOST", "opt" },
+    { "OptRender", "RENDER", "opt" },
+    { "OptWorld", "MUNDO", "opt" },
+    { "OptPlayers", "PLAYERS", "opt" },
+    { "Config", "CONFIG", "both" }
 }
 
+K.navMode = {}
 local pages, navButtons, navBars = {}, {}, {}
 
 for index, item in ipairs(Navigation) do
     local pageName = item[1]
+    K.navMode[pageName] = item[3]
 
     local button = create("TextButton", {
         Size = UDim2.new(1, 0, 0, 37),
@@ -1478,6 +2011,124 @@ for pageName, button in pairs(navButtons) do
     connect(button.Activated, function()
         switchPage(pageName)
     end)
+end
+
+-- modo inicial: so as abas graficas aparecem
+for name, button in pairs(navButtons) do
+    button.Visible = K.navMode[name] ~= "opt"
+end
+
+--==================================================
+-- TEMAS (cinza = grafico / verde = otimizador)
+--==================================================
+
+K.mode = "gfx"
+K.theme = "gray"
+
+K.Themes = {
+    gray = {
+        Background = Color3.fromRGB(20, 21, 25), Panel = Color3.fromRGB(34, 35, 40),
+        Accent = Color3.fromRGB(214, 218, 228), Accent2 = Color3.fromRGB(160, 168, 182),
+        Secondary = Color3.fromRGB(156, 160, 170), Glass = Color3.new(1, 1, 1)
+    },
+    green = {
+        Background = Color3.fromRGB(9, 24, 16), Panel = Color3.fromRGB(14, 38, 26),
+        Accent = Color3.fromRGB(104, 236, 156), Accent2 = Color3.fromRGB(62, 186, 118),
+        Secondary = Color3.fromRGB(134, 176, 152), Glass = Color3.fromRGB(190, 255, 214)
+    }
+}
+
+function K.near(a, b)
+    return math.abs(a.R - b.R) < 0.008 and math.abs(a.G - b.G) < 0.008 and math.abs(a.B - b.B) < 0.008
+end
+
+function K.applyTheme(name)
+    local old, new = K.Themes[K.theme], K.Themes[name]
+
+    if not new or name == K.theme then
+        return
+    end
+
+    local keys = { "Background", "Panel", "Accent", "Accent2", "Secondary" }
+
+    local function swap(color)
+        for _, key in ipairs(keys) do
+            if K.near(color, old[key]) then
+                return new[key]
+            end
+        end
+
+        return nil
+    end
+
+    for _, d in ipairs(screen:GetDescendants()) do
+        if d:IsA("GuiObject") then
+            local bg = swap(d.BackgroundColor3)
+
+            if bg then
+                d.BackgroundColor3 = bg
+            elseif K.near(d.BackgroundColor3, old.Glass) and (d.BackgroundTransparency >= 0.5 or d.Name == "Gloss") then
+                d.BackgroundColor3 = new.Glass
+            end
+
+            if d:IsA("TextLabel") or d:IsA("TextButton") or d:IsA("TextBox") then
+                local text = swap(d.TextColor3)
+
+                if text then
+                    d.TextColor3 = text
+                end
+            end
+
+            if d:IsA("ScrollingFrame") then
+                local bar = swap(d.ScrollBarImageColor3)
+
+                if bar then
+                    d.ScrollBarImageColor3 = bar
+                end
+            end
+        elseif d:IsA("UIStroke") then
+            if K.near(d.Color, old.Glass) then
+                d.Color = new.Glass
+            end
+        elseif d:IsA("UIGradient") then
+            local points = d.Color.Keypoints
+
+            if #points == 2 and K.near(points[1].Value, old.Accent) and K.near(points[2].Value, old.Accent2) then
+                d.Color = ColorSequence.new(new.Accent, new.Accent2)
+            end
+        end
+    end
+
+    for _, key in ipairs(keys) do
+        CONFIG[key] = new[key]
+    end
+
+    K.theme = name
+end
+
+function K.setMode(mode)
+    K.mode = mode
+
+    local opt = mode == "opt"
+
+    K.applyTheme(opt and "green" or "gray")
+    K.BLUR_SIZE = opt and 12 or 26
+
+    if MenuBlur.Enabled then
+        tween(MenuBlur, 0.3, { Size = K.BLUR_SIZE })
+    end
+
+    for name, button in pairs(navButtons) do
+        local m = K.navMode[name]
+        button.Visible = (m == "both") or (m == mode)
+    end
+
+    if K.modeBtn then
+        K.modeBtn.Text = opt and "GFX" or "OPT"
+    end
+
+    switchPage(opt and "OptBoost" or "Overview")
+    notify(opt and "Modo otimizador ligado" or "Modo grafico", CONFIG.Success)
 end
 
 --==================================================
@@ -2410,6 +3061,12 @@ noReset("ClockTime")
 -- OVERVIEW: PRESETS
 --==================================================
 
+addSection(Home, "Modo otimizador")
+
+addAction(Home, "MODO OTIMIZADOR", "Tema verde + ferramentas de FPS.", function()
+    K.setMode("opt")
+end, CONFIG.Success)
+
 addSection(Home, "Visual presets")
 
 for _, name in ipairs(PresetOrder) do
@@ -2511,376 +3168,89 @@ end, CONFIG.Danger)
 addInfo(ConfigPage, "Atalho: RightShift abre/fecha a gaveta.")
 
 --==================================================
--- RESTORE / RESET / UNLOAD
+-- OTIMIZADOR: PAGINAS
 --==================================================
 
-restoreOriginal = function()
-    Flags.Running = false
-    Flags.Rainbow, Flags.Pulse, Flags.Disco, Flags.Shake = false, false, false, false
-    Flags.FreezeTime, Flags.FOV, Flags.Fullbright = false, false, false
+addHeader(pages.OptBoost, "Modo Otimizador", "Tudo local e reversivel: so afeta o seu client.")
+addHeader(pages.OptRender, "Render", "Qualidade, sombras e pos-processamento")
+addHeader(pages.OptWorld, "Mundo", "Materiais, texturas, particulas e luzes")
+addHeader(pages.OptPlayers, "Jogadores", "Esconda outros jogadores so pra voce")
 
-    workspace.CurrentCamera.FieldOfView = originalFOV
+OPT.keys = {
+    "OptQuality", "OptGlobalShadows", "OptNoShadowParts", "OptLightShadows", "OptPostFX", "OptCompat",
+    "OptReverb", "OptFlat", "OptTextures", "OptParticles", "OptLights", "OptWater", "OptDecor", "OptSky",
+    "OptHideAll", "OptHideAcc", "OptHideDist"
+}
 
-    for property, value in pairs(OriginalLighting) do
-        if value ~= nil then
-            safeSet(Lighting, property, value)
+OPT.presets = {
+    LEVE = {
+        OptNoShadowParts = true, OptLightShadows = true, OptPostFX = true, OptParticles = true
+    },
+    MEDIO = {
+        OptNoShadowParts = true, OptLightShadows = true, OptPostFX = true, OptParticles = true,
+        OptGlobalShadows = true, OptFlat = true, OptWater = true, OptDecor = true, OptSky = true,
+        OptReverb = true, OptQuality = 5
+    },
+    ULTRA = {
+        OptNoShadowParts = true, OptLightShadows = true, OptPostFX = true, OptParticles = true,
+        OptGlobalShadows = true, OptFlat = true, OptWater = true, OptDecor = true, OptSky = true,
+        OptReverb = true, OptQuality = 1, OptTextures = true, OptLights = true, OptHideAcc = true,
+        OptHideDist = 150, OptCompat = true
+    },
+    OFF = {}
+}
+
+function OPT.preset(name)
+    local p = OPT.presets[name]
+
+    if not p then
+        return
+    end
+
+    for _, key in ipairs(OPT.keys) do
+        local c = controls[key]
+
+        if c then
+            c.set(c.default)
         end
     end
 
-    resyncL()
-
-    for name, effect in pairs(Effects) do
-        if effect and effect.Parent then
-            for property, value in pairs(EffectBackup[name]) do
-                if value ~= nil then
-                    safeSet(effect, property, value)
-                end
-            end
-        end
+    for key, value in pairs(p) do
+        setControl(key, value)
     end
 
-    atmosActive = false
-
-    for property, value in pairs(WaterBackup) do
-        if value ~= nil then safeSet(Terrain, property, value) end
-    end
-
-    for property, value in pairs(CloudsBackup) do
-        safeSet(Clouds, property, value)
-    end
-
-    if Sky and SkyBackup then
-        for property, value in pairs(SkyBackup) do
-            safeSet(Sky, property, value)
-        end
-    end
-
-    if OriginalUse2022 ~= nil then setPBRMaterials(OriginalUse2022) end
-
-    restoreParts()
-    clearContacts()
-    updateVignette()
-
-    CL.on = false
-    CL.clear()
-
-    if controls.Cloud3D then
-        controls.Cloud3D.set(false, true)
-    end
-
-    setStatus("GRAFICOS ORIGINAIS (motor pausado)")
-    notify("Graficos originais restaurados", CONFIG.Warning)
-end
-
-resetAll = function()
-    Flags.Running = true
-
-    AmbientBase.Ambient = OrigAmbient
-    AmbientBase.Outdoor = OrigOutdoor
-    AtmosBase.Color = AtmosOrig.Color
-    AtmosBase.Decay = AtmosOrig.Decay
-
-    for _, control in pairs(controls) do
-        if not control.noreset then
-            control.set(control.default)
-        end
-    end
-
-    setTier(3)
-
-    if OriginalUse2022 ~= nil then setPBRMaterials(OriginalUse2022) end
-
-    if scanActive then
-        requestRescan(0.1)
-    end
-
-    updateVignette()
-    refreshFX()
-    setStatus("TUDO DESLIGADO (graficos originais)")
-    notify("Motor religado e tudo desligado", CONFIG.Success)
-end
-
-unload = function()
-    restoreOriginal()
-
-    for name, effect in pairs(Effects) do
-        if CreatedEffects[name] and effect and effect.Parent then
-            effect:Destroy()
-        end
-    end
-
-    if cloudsCreated then Clouds:Destroy() end
-    if skyCreated and Sky then Sky:Destroy() end
-
-    if OriginalTechnology ~= nil then
-        pcall(function() Lighting.Technology = OriginalTechnology end)
-    end
-
-    MenuBlur:Destroy()
-    contactFolder:Destroy()
-
-    for _, connection in ipairs(connections) do
-        pcall(function() connection:Disconnect() end)
-    end
-
-    table.clear(connections)
-
-    env.JGO_Unload = nil
-
-    screen:Destroy()
-end
-
-env.JGO_Unload = unload
-
---==================================================
--- GAVETA (drawer) + BLUR DE FUNDO
---==================================================
-
-K.BLUR_SIZE = 26
-local isOpen = false
-local openToken = 0
-
-local handle = create("TextButton", {
-    AnchorPoint = Vector2.new(1, 0.5),
-    Position = UDim2.new(1, 6, 0.5, 0),
-    Size = UDim2.fromOffset(30, 96),
-    BackgroundColor3 = Color3.fromRGB(30, 31, 36),
-    BackgroundTransparency = 0.2,
-    Text = "<",
-    TextColor3 = Color3.new(1, 1, 1),
-    Font = Enum.Font.GothamBold,
-    TextSize = 20,
-    AutoButtonColor = false,
-    ZIndex = 5,
-    Visible = not CONFIG.StartOpen
-}, screen)
-
-corner(handle, 12)
-K.glassStroke(handle, 0.35)
-
-local function setDrawer(open)
-    isOpen = open
-    openToken += 1
-    local token = openToken
-
-    if open then
-        Main.Visible = true
-        handle.Visible = true
-        MenuBlur.Enabled = true
-        tween(Main, 0.6, { Position = OPEN_POS }, Enum.EasingStyle.Exponential)
-        tween(MenuBlur, 0.5, { Size = K.BLUR_SIZE }, Enum.EasingStyle.Quad)
-        tween(handle, 0.3, { Position = UDim2.new(1, 40, 0.5, 0) })
+    if name == "OFF" then
+        notify("Tudo restaurado", CONFIG.Success)
     else
-        tween(Main, 0.45, { Position = CLOSED_POS }, Enum.EasingStyle.Quint)
-        tween(MenuBlur, 0.4, { Size = 0 }, Enum.EasingStyle.Quad)
-        tween(handle, 0.5, { Position = UDim2.new(1, 6, 0.5, 0) }, Enum.EasingStyle.Back)
-
-        task.delay(0.5, function()
-            if openToken == token then
-                Main.Visible = false
-                MenuBlur.Enabled = false
-            end
-        end)
+        notify("Perfil " .. name .. " aplicado", CONFIG.Success)
     end
 end
 
-connect(Close.Activated, function() setDrawer(false) end)
-connect(handle.Activated, function() setDrawer(true) end)
+-- BOOST
+addSection(pages.OptBoost, "Status")
 
-connect(UIS.InputBegan, function(input, processed)
-    if not processed and input.KeyCode == CONFIG.ToggleKey then
-        setDrawer(not isOpen)
-    end
-end)
+OPT.info = addInfo(pages.OptBoost, "Toque em ANALISAR MAPA pra ver o que pesa neste jogo.", 74)
+OPT.info.TextColor3 = CONFIG.Text
 
---==================================================
--- LOOP PRINCIPAL
---==================================================
+addSection(pages.OptBoost, "Perfis")
 
-local L = { frameCount = 0, elapsed = 0, clock = 0, graphTimer = 0, fxTimer = 0, uiTimer = 0, govTimer = 0, lastFps = 60 }
+addAction(pages.OptBoost, "LEVE", "Sombras, particulas e pos-FX off.", function() OPT.preset("LEVE") end, CONFIG.Accent)
+addAction(pages.OptBoost, "MEDIO", "Leve + materiais simples, agua e ceu leves.", function() OPT.preset("MEDIO") end, CONFIG.Accent)
+addAction(pages.OptBoost, "ULTRA FPS", "Tudo no minimo: sem texturas, luzes e players longe.", function() OPT.preset("ULTRA") end, CONFIG.Warning)
+addAction(pages.OptBoost, "RESTAURAR TUDO", "Desfaz todas as otimizacoes.", function() OPT.preset("OFF") end, CONFIG.Danger)
 
-connect(RunService.RenderStepped, function(dt)
-    L.clock += dt
-    L.frameCount += 1
-    L.elapsed += dt
-    L.graphTimer += dt
-    L.fxTimer += dt
-    L.uiTimer += dt
-    L.govTimer += dt
-    sampleTimer += dt
-    filterTimer += dt
+addSection(pages.OptBoost, "Ferramentas")
 
-    LineGradient.Offset = Vector2.new(math.sin(L.clock * 0.8) * 0.5, 0)
+addAction(pages.OptBoost, "ANALISAR MAPA", "Conta partes, texturas, efeitos e luzes.", function()
+    notify("Analisando o mapa...", CONFIG.Accent2)
 
-    -- FPS
-    if L.elapsed >= 0.5 then
-        L.lastFps = math.floor(L.frameCount / L.elapsed + 0.5)
+    local ok, c = pcall(OPT.analyze)
 
-        local color = L.lastFps >= 55 and CONFIG.Success or (L.lastFps >= 30 and CONFIG.Warning or CONFIG.Danger)
-
-        local minFps, total, count = math.huge, 0, 0
-
-        for _, value in ipairs(fpsHistory) do
-            if value > 0 then
-                minFps = math.min(minFps, value)
-                total += value
-                count += 1
-            end
-        end
-
-        if minFps == math.huge then minFps = L.lastFps end
-        local avg = count > 0 and math.floor(total / count + 0.5) or L.lastFps
-
-        fpsLabel.Text = string.format("FPS: %d   |   avg %d   |   min %d", L.lastFps, avg, minFps)
-        fpsLabel.TextColor3 = color
-
-        L.frameCount = 0
-        L.elapsed = 0
-    end
-
-    if L.graphTimer >= 0.25 then
-        L.graphTimer = 0
-
-        table.remove(fpsHistory, 1)
-        table.insert(fpsHistory, L.lastFps)
-
-        for i, bar in ipairs(graphBars) do
-            local fps = fpsHistory[i]
-
-            bar.Size = UDim2.new(1 / K.GRAPH_POINTS, -2, math.clamp(fps / 120, 0.03, 1), 0)
-            bar.BackgroundColor3 = fps >= 55 and CONFIG.Success or (fps >= 30 and CONFIG.Warning or CONFIG.Danger)
-        end
-    end
-
-    if Flags.Running then
-        if filterTimer >= 0.5 then
-            filterTimer = 0
-            rebuildFilter()
-        end
-
-        -- raycasts so quando algo automatico precisa deles
-        local needSample = Base.AutoStrength > 0 or (User.DOF and Base.AutoFocus)
-
-        if needSample and sampleTimer >= 0.15 then
-            sampleTimer = 0
-            stepSample()
-        end
-
-        stepAuto(dt)
-        stepContacts()
-        stepMotionBlur(dt)
-        CL.step(dt)
-
-        -- aplica base + modificadores a 20Hz
-        if L.fxTimer >= 0.05 then
-            L.fxTimer = 0
-            refreshFX()
-        end
-    end
-
-    -- governador de FPS (1x por segundo)
-    if L.govTimer >= 1 then
-        L.govTimer = 0
-
-        if Flags.Running and Base.TargetFPS > 0 and os.clock() - startClock > 8 then
-            local sum, n = 0, 0
-
-            for i = #fpsHistory - 3, #fpsHistory do
-                sum += fpsHistory[i]
-                n += 1
-            end
-
-            local avg = sum / n
-
-            if avg < Base.TargetFPS - 5 then
-                govLow += 1
-                govHigh = 0
-            elseif avg > Base.TargetFPS + 25 then
-                govHigh += 1
-                govLow = 0
-            else
-                govLow, govHigh = 0, 0
-            end
-
-            if govLow >= 3 and qualityTier > 0 then
-                govLow = 0
-                setTier(qualityTier - 1)
-            elseif govHigh >= 10 and qualityTier < 3 then
-                govHigh = 0
-                setTier(qualityTier + 1)
-            end
-        end
-    end
-
-    -- painel ao vivo
-    if L.uiTimer >= 0.25 and isOpen and AutoPage.Visible then
-        L.uiTimer = 0
-
-        autoLive.Text = string.format(
-            "Fase: %s   |   sol: %.2f\nInterior/sombra: %d%%   |   Foco: %d studs\nQualidade automatica: %d/3   |   Fila de materiais: %d",
-            Auto.Phase, Auto.Elev, math.floor(Auto.Indoor * 100 + 0.5),
-            math.floor(Auto.FocusDist + 0.5), qualityTier, math.max(0, #ScanSource - scanIndex)
+    if ok then
+        OPT.info.Text = string.format(
+            "Partes: %d (meshes %d)   |   Luzes: %d\nTexturas/decals: %d   |   PBR: %d\nParticulas/efeitos: %d   |   Memoria Lua: %.1f MB",
+            c.parts, c.mesh, c.lights, c.decals, c.pbr, c.fx, collectgarbage("count") / 1024
         )
-    end
-
-    -- efeitos do Chaos Lab
-    if Flags.Rainbow then
-        ColorFX.TintColor = Color3.fromHSV((L.clock * Tuning.RainbowSpeed) % 1, 0.4, 1)
-    end
-
-    if Flags.Pulse then
-        Bloom.Intensity = math.max(0, controls.BloomIntensity.get() + math.sin(L.clock * Tuning.PulseSpeed) * Tuning.PulseAmp)
-    end
-
-    if Flags.Disco then
-        local hue = (L.clock * Tuning.DiscoSpeed) % 1
-        Lighting.Ambient = Color3.fromHSV(hue, 0.7, 0.7)
-        Lighting.OutdoorAmbient = Color3.fromHSV((hue + 0.33) % 1, 0.7, 0.8)
-    end
-
-    if Flags.FreezeTime then
-        Lighting.ClockTime = Tuning.FrozenTime
-    end
-
-    local camera = workspace.CurrentCamera
-
-    if camera then
-        if Flags.FOV then
-            camera.FieldOfView = Tuning.FOV
-        end
-
-        if Flags.Shake then
-            local a = Tuning.ShakeAmount * 0.01
-
-            camera.CFrame = camera.CFrame * CFrame.Angles(
-                (math.random() - 0.5) * a,
-                (math.random() - 0.5) * a,
-                (math.random() - 0.5) * a
-            )
-        end
-    end
-end)
-
--- varredura de materiais/sombras em fatias de 3ms por frame
-connect(RunService.Heartbeat, function()
-    stepScan()
-end)
-
---==================================================
--- INIT
---==================================================
-
-switchPage("Overview")
-
-if CONFIG.StartOpen then
-    setDrawer(true)
-end
-
-task.delay(0.5, function()
-    notify("JGO Overdrive " .. CONFIG.Version .. " carregado (tudo desligado)", CONFIG.Success)
-end)
-
-print("================================")
-print("JOJO GRAPHICS OVERDRIVE " .. CONFIG.Version)
-print("Tudo desligado | RightShift = abrir/fechar gaveta")
-print("================================")
+    else
+        OPT.info.Text = "Nao foi possivel analisar o mapa."
+    en
