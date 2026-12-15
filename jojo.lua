@@ -1,6 +1,8 @@
 --[[
     JOJO GRAPHICS OVERDRIVE
-    Version 0.6 - DRAWER EDITION
+    Version 0.7 - LIQUID GLASS EDITION
+
+    Tudo roda SO no seu client (nada replica pro servidor nem pros outros jogadores).
 
     Mudancas da 0.6:
     - Menu virou gaveta fixa na borda direita (abre/fecha com animacao)
@@ -41,25 +43,25 @@ end
 --==================================================
 
 local CONFIG = {
-    Version = "0.6",
-    ConfigFile = "JGO_Overdrive_Config_v06.json",
+    Version = "0.7",
+    ConfigFile = "JGO_Overdrive_Config_v07.json",
     ToggleKey = Enum.KeyCode.RightShift,
     StartOpen = true, -- false = a gaveta comeca fechada
 
-    Background = Color3.fromRGB(13, 14, 21),
-    Panel = Color3.fromRGB(20, 22, 32),
-    Card = Color3.fromRGB(27, 30, 43),
-    CardHover = Color3.fromRGB(36, 39, 54),
+    Background = Color3.fromRGB(20, 21, 25),
+    Panel = Color3.fromRGB(34, 35, 40),
+    Card = Color3.fromRGB(255, 255, 255),
+    CardHover = Color3.fromRGB(255, 255, 255),
 
-    Accent = Color3.fromRGB(151, 105, 255),
-    Accent2 = Color3.fromRGB(88, 190, 255),
+    Accent = Color3.fromRGB(214, 218, 228),
+    Accent2 = Color3.fromRGB(160, 168, 182),
 
-    Text = Color3.fromRGB(241, 242, 250),
-    Secondary = Color3.fromRGB(145, 150, 170),
+    Text = Color3.fromRGB(244, 245, 248),
+    Secondary = Color3.fromRGB(156, 160, 170),
 
-    Success = Color3.fromRGB(105, 220, 155),
-    Warning = Color3.fromRGB(255, 195, 95),
-    Danger = Color3.fromRGB(255, 105, 120)
+    Success = Color3.fromRGB(150, 214, 176),
+    Warning = Color3.fromRGB(224, 196, 140),
+    Danger = Color3.fromRGB(226, 128, 138)
 }
 
 --==================================================
@@ -403,6 +405,26 @@ local AtmosOrig = {
 local AtmosBase = { Color = AtmosOrig.Color, Decay = AtmosOrig.Decay }
 
 local K = {}
+
+-- borda de vidro: brilha nos cantos e some no meio
+function K.glassStroke(object, transparency)
+    local line = create("UIStroke", {
+        Color = Color3.new(1, 1, 1),
+        Transparency = transparency or 0.5,
+        Thickness = 1
+    }, object)
+
+    create("UIGradient", {
+        Rotation = 45,
+        Transparency = NumberSequence.new({
+            NumberSequenceKeypoint.new(0, 0),
+            NumberSequenceKeypoint.new(0.5, 0.78),
+            NumberSequenceKeypoint.new(1, 0.25)
+        })
+    }, line)
+
+    return line
+end
 K.WARM = Color3.fromRGB(255, 218, 178)
 K.COOL = Color3.fromRGB(190, 208, 255)
 K.GOLD_ATMOS = Color3.fromRGB(255, 185, 130)
@@ -506,6 +528,10 @@ local function refreshFX()
     updateAtmosphere()
 
     -- nuvens acompanham a luz
+    if Clouds.Parent ~= Terrain then
+        Clouds.Parent = Terrain
+    end
+
     if Clouds.Enabled ~= Base.CloudsOn then
         Clouds.Enabled = Base.CloudsOn
     end
@@ -833,6 +859,143 @@ local function stepContacts()
 end
 
 --==================================================
+-- NUVENS 3D LOCAIS (volumetricas, so no seu client)
+--==================================================
+
+local CL = {
+    on = false, count = 30, alt = 300, speed = 6, opacity = 0.45, R = 1300,
+    clouds = {}, windX = 0, windZ = 0, y = nil, acc = 0, rebuildAt = nil, folder = nil
+}
+
+function CL.clear()
+    if CL.folder then
+        CL.folder:Destroy()
+        CL.folder = nil
+    end
+
+    CL.clouds = {}
+end
+
+function CL.build()
+    CL.clear()
+    CL.rebuildAt = nil
+
+    if not CL.on then
+        return
+    end
+
+    CL.folder = create("Folder", { Name = "JGO_Clouds" }, workspace)
+
+    local rng = Random.new(os.time())
+
+    for _ = 1, CL.count do
+        local w = rng:NextNumber(120, 260)
+
+        local cloud = {
+            x = rng:NextNumber(-CL.R, CL.R),
+            z = rng:NextNumber(-CL.R, CL.R),
+            dy = rng:NextNumber(-50, 70),
+            blobs = {}
+        }
+
+        for _ = 1, rng:NextInteger(5, 8) do
+            local bw = w * rng:NextNumber(0.45, 0.85)
+            local height = rng:NextNumber(-0.05, 0.28) * w
+
+            local part = create("Part", {
+                Name = "Puff",
+                Shape = Enum.PartType.Ball,
+                Material = Enum.Material.SmoothPlastic,
+                Anchored = true,
+                CanCollide = false,
+                CanQuery = false,
+                CanTouch = false,
+                CastShadow = false,
+                Transparency = 1,
+                Size = Vector3.new(bw, bw * rng:NextNumber(0.35, 0.5), bw * rng:NextNumber(0.7, 1))
+            }, CL.folder)
+
+            table.insert(cloud.blobs, {
+                part = part,
+                off = Vector3.new(rng:NextNumber(-0.6, 0.6) * w, height, rng:NextNumber(-0.4, 0.4) * w),
+                shade = 0.8 + math.clamp(height / w, 0, 0.28) * 0.7,
+                k = rng:NextNumber(0.75, 1)
+            })
+        end
+
+        table.insert(CL.clouds, cloud)
+    end
+end
+
+function CL.step(dt)
+    if CL.rebuildAt and os.clock() >= CL.rebuildAt then
+        CL.build()
+    end
+
+    if not CL.on or not CL.folder then
+        return
+    end
+
+    CL.acc += dt
+
+    if CL.acc < 0.1 then
+        return
+    end
+
+    local d = CL.acc
+    CL.acc = 0
+
+    local camera = workspace.CurrentCamera
+
+    if not camera then
+        return
+    end
+
+    local cam = camera.CFrame.Position
+
+    CL.y = CL.y and (CL.y + (cam.Y - CL.y) * math.min(1, d * 1.5)) or cam.Y
+    CL.windX += d * CL.speed
+    CL.windZ += d * CL.speed * 0.35
+
+    local R = CL.R
+
+    local tint = Color3.new(1, 1, 1)
+        :Lerp(K.GOLD_ATMOS, math.clamp(Auto.Gold * 0.75, 0, 1))
+        :Lerp(K.CLOUD_NIGHT, math.clamp(Auto.Night * 0.85, 0, 1))
+
+    local plist, clist, n = {}, {}, 0
+
+    for _, cloud in ipairs(CL.clouds) do
+        local dx = ((cloud.x + CL.windX - cam.X + R) % (2 * R)) - R
+        local dz = ((cloud.z + CL.windZ - cam.Z + R) % (2 * R)) - R
+        local dist = math.sqrt(dx * dx + dz * dz)
+        local fade = math.clamp((dist - R * 0.5) / (R * 0.4), 0, 1)
+        local base = Vector3.new(cam.X + dx, CL.y + CL.alt + cloud.dy, cam.Z + dz)
+
+        for _, blob in ipairs(cloud.blobs) do
+            local part = blob.part
+            local tr = 1 - CL.opacity * blob.k
+
+            tr = tr + (1 - tr) * fade
+
+            if math.abs(part.Transparency - tr) > 0.01 then
+                part.Transparency = tr
+            end
+
+            part.Color = scaleColor(tint, blob.shade)
+
+            n += 1
+            plist[n] = part
+            clist[n] = CFrame.new(base + blob.off)
+        end
+    end
+
+    if n > 0 then
+        workspace:BulkMoveTo(plist, clist, Enum.BulkMoveMode.FireCFrameChanged)
+    end
+end
+
+--==================================================
 -- AUTO ENGINE (sol, interior, foco, motion blur, governador)
 --==================================================
 
@@ -1055,7 +1218,7 @@ create("UIListLayout", {
 notify = function(text, color)
     local toast = create("TextLabel", {
         Size = UDim2.fromOffset(260, 32),
-        BackgroundColor3 = CONFIG.Panel,
+        BackgroundColor3 = Color3.fromRGB(30, 31, 36),
         BackgroundTransparency = 1,
         Text = text,
         TextColor3 = CONFIG.Text,
@@ -1073,7 +1236,7 @@ notify = function(text, color)
         Thickness = 1
     }, toast)
 
-    tween(toast, 0.2, { BackgroundTransparency = 0.05, TextTransparency = 0 })
+    tween(toast, 0.2, { BackgroundTransparency = 0.2, TextTransparency = 0 })
     tween(toastStroke, 0.2, { Transparency = 0.3 })
 
     task.delay(2.2, function()
@@ -1108,33 +1271,55 @@ local Main = create("Frame", {
     Position = CLOSED_POS,
     Size = UDim2.fromOffset(windowWidth, windowHeight),
     BackgroundColor3 = CONFIG.Background,
+    BackgroundTransparency = 0.32,
     BorderSizePixel = 0,
     ClipsDescendants = true,
     Active = true,
     Visible = CONFIG.StartOpen
 }, screen)
 
-corner(Main, 14)
-stroke(Main, CONFIG.Accent, 0.55)
+corner(Main, 22)
+K.glassStroke(Main, 0.45)
+
+-- reflexo de luz no topo do vidro
+do
+    local gloss = create("Frame", {
+        Size = UDim2.fromScale(1, 0.5),
+        BackgroundColor3 = Color3.new(1, 1, 1),
+        BorderSizePixel = 0,
+        Active = false,
+        ZIndex = 0
+    }, Main)
+
+    corner(gloss, 22)
+
+    create("UIGradient", {
+        Rotation = 90,
+        Transparency = NumberSequence.new({
+            NumberSequenceKeypoint.new(0, 0.9),
+            NumberSequenceKeypoint.new(1, 1)
+        })
+    }, gloss)
+end
 
 local Topbar = create("Frame", {
     Size = UDim2.new(1, 0, 0, 48),
-    BackgroundColor3 = CONFIG.Panel,
+    BackgroundTransparency = 1,
     BorderSizePixel = 0
 }, Main)
 
 local AccentLine = create("Frame", {
-    Position = UDim2.new(0, 0, 1, -2),
-    Size = UDim2.new(1, 0, 0, 2),
+    Position = UDim2.new(0, 16, 1, -1),
+    Size = UDim2.new(1, -32, 0, 1),
     BackgroundColor3 = Color3.new(1, 1, 1),
     BorderSizePixel = 0
 }, Topbar)
 
 local LineGradient = create("UIGradient", {
-    Color = ColorSequence.new({
-        ColorSequenceKeypoint.new(0, CONFIG.Accent),
-        ColorSequenceKeypoint.new(0.5, CONFIG.Accent2),
-        ColorSequenceKeypoint.new(1, CONFIG.Accent)
+    Transparency = NumberSequence.new({
+        NumberSequenceKeypoint.new(0, 1),
+        NumberSequenceKeypoint.new(0.5, 0.45),
+        NumberSequenceKeypoint.new(1, 1)
     })
 }, AccentLine)
 
@@ -1153,7 +1338,8 @@ corner(create("TextLabel", {
     AnchorPoint = Vector2.new(1, 0.5),
     Position = UDim2.new(1, -48, 0.5, 0),
     Size = UDim2.fromOffset(38, 20),
-    BackgroundColor3 = CONFIG.Accent,
+    BackgroundColor3 = Color3.new(1, 1, 1),
+    BackgroundTransparency = 0.86,
     Text = CONFIG.Version,
     TextColor3 = Color3.new(1, 1, 1),
     Font = Enum.Font.GothamBold,
@@ -1164,7 +1350,8 @@ local Close = create("TextButton", {
     AnchorPoint = Vector2.new(1, 0.5),
     Position = UDim2.new(1, -12, 0.5, 0),
     Size = UDim2.fromOffset(26, 26),
-    BackgroundColor3 = CONFIG.Card,
+    BackgroundColor3 = Color3.new(1, 1, 1),
+    BackgroundTransparency = 0.88,
     Text = ">",
     TextColor3 = Color3.new(1, 1, 1),
     Font = Enum.Font.GothamBold,
@@ -1181,14 +1368,16 @@ corner(Close, 7)
 local Sidebar = create("ScrollingFrame", {
     Position = UDim2.new(0, 10, 0, 58),
     Size = UDim2.new(0, 104, 1, -68),
-    BackgroundColor3 = CONFIG.Panel,
+    BackgroundColor3 = Color3.new(0, 0, 0),
+    BackgroundTransparency = 0.72,
     BorderSizePixel = 0,
     ScrollBarThickness = 0,
     CanvasSize = UDim2.new(),
     AutomaticCanvasSize = Enum.AutomaticSize.Y
 }, Main)
 
-corner(Sidebar, 10)
+corner(Sidebar, 16)
+K.glassStroke(Sidebar, 0.78)
 
 local Content = create("Frame", {
     Position = UDim2.new(0, 122, 0, 58),
@@ -1223,8 +1412,8 @@ for index, item in ipairs(Navigation) do
 
     local button = create("TextButton", {
         Size = UDim2.new(1, 0, 0, 37),
-        BackgroundColor3 = CONFIG.Card,
-        BackgroundTransparency = 0.2,
+        BackgroundColor3 = Color3.new(1, 1, 1),
+        BackgroundTransparency = 1,
         Text = item[2],
         TextColor3 = CONFIG.Secondary,
         TextSize = 10,
@@ -1233,7 +1422,7 @@ for index, item in ipairs(Navigation) do
         LayoutOrder = index
     }, Sidebar)
 
-    corner(button, 7)
+    corner(button, 12)
 
     local bar = create("Frame", {
         AnchorPoint = Vector2.new(0, 0.5),
@@ -1277,7 +1466,7 @@ local function switchPage(name)
         page.Visible = selected
 
         tween(navButtons[pageName], 0.18, {
-            BackgroundColor3 = selected and CONFIG.Accent or CONFIG.Card,
+            BackgroundTransparency = selected and 0.8 or 1,
             TextColor3 = selected and Color3.new(1, 1, 1) or CONFIG.Secondary
         })
 
@@ -1338,14 +1527,16 @@ local function makeCard(parent, height)
     local card = create("Frame", {
         Size = UDim2.new(1, -3, 0, height),
         BackgroundColor3 = CONFIG.Card,
+        BackgroundTransparency = 0.93,
         BorderSizePixel = 0,
         LayoutOrder = nextOrder(parent)
     }, parent)
 
-    corner(card, 9)
+    corner(card, 14)
+    create("UIStroke", { Color = Color3.new(1, 1, 1), Transparency = 0.9, Thickness = 1 }, card)
 
-    connect(card.MouseEnter, function() tween(card, 0.12, { BackgroundColor3 = CONFIG.CardHover }) end)
-    connect(card.MouseLeave, function() tween(card, 0.12, { BackgroundColor3 = CONFIG.Card }) end)
+    connect(card.MouseEnter, function() tween(card, 0.12, { BackgroundTransparency = 0.87 }) end)
+    connect(card.MouseLeave, function() tween(card, 0.12, { BackgroundTransparency = 0.93 }) end)
 
     return card
 end
@@ -1387,7 +1578,8 @@ local function addSlider(parent, key, title, min, max, initial, step, callback)
 
     local bar = create("Frame", {
         AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.new(0, 0, 0.5, 0),
-        Size = UDim2.new(1, 0, 0, 6), BackgroundColor3 = Color3.fromRGB(48, 51, 67),
+        Size = UDim2.new(1, 0, 0, 6), BackgroundColor3 = Color3.new(1, 1, 1),
+        BackgroundTransparency = 0.84,
         BorderSizePixel = 0
     }, hit)
 
@@ -1475,7 +1667,7 @@ connect(UIS.InputEnded, function(input)
     end
 end)
 
-K.OFF_COLOR = Color3.fromRGB(53, 56, 70)
+K.OFF_COLOR = Color3.fromRGB(88, 90, 100)
 
 local function addToggle(parent, key, title, initial, callback)
     local card = makeCard(parent, 46)
@@ -1499,7 +1691,9 @@ local function addToggle(parent, key, title, initial, callback)
     local knob = create("Frame", {
         AnchorPoint = Vector2.new(0, 0.5),
         Position = UDim2.new(initial and 1 or 0, initial and -20 or 3, 0.5, 0),
-        Size = UDim2.fromOffset(16, 16), BackgroundColor3 = Color3.new(1, 1, 1), BorderSizePixel = 0
+        Size = UDim2.fromOffset(16, 16),
+        BackgroundColor3 = initial and Color3.fromRGB(35, 37, 43) or Color3.new(1, 1, 1),
+        BorderSizePixel = 0
     }, button)
 
     corner(knob, 20)
@@ -1510,7 +1704,10 @@ local function addToggle(parent, key, title, initial, callback)
         enabled = state and true or false
 
         tween(button, 0.15, { BackgroundColor3 = enabled and CONFIG.Accent or K.OFF_COLOR })
-        tween(knob, 0.15, { Position = UDim2.new(enabled and 1 or 0, enabled and -20 or 3, 0.5, 0) })
+        tween(knob, 0.15, {
+            Position = UDim2.new(enabled and 1 or 0, enabled and -20 or 3, 0.5, 0),
+            BackgroundColor3 = enabled and Color3.fromRGB(35, 37, 43) or Color3.new(1, 1, 1)
+        })
 
         if not silent then
             callback(enabled)
@@ -1644,7 +1841,7 @@ end
 
 local graph = create("Frame", {
     Position = UDim2.new(0, 13, 0, 52), Size = UDim2.new(1, -26, 0, 54),
-    BackgroundColor3 = CONFIG.Panel, BorderSizePixel = 0
+    BackgroundColor3 = Color3.new(0, 0, 0), BackgroundTransparency = 0.6, BorderSizePixel = 0
 }, statusCard)
 
 corner(graph, 6)
@@ -2026,7 +2223,24 @@ addSlider(World, "WaterSpeed", "Wave Speed", 0, 40, safeGet(Terrain, "WaterWaveS
 
 addSection(World, "Ceu e nuvens")
 
-addToggle(World, "CloudsOn", "Nuvens volumetricas", Base.CloudsOn, function(v) Base.CloudsOn = v end)
+addToggle(World, "Cloud3D", "Nuvens 3D (volumetricas, local)", false, function(v)
+    CL.on = v
+    CL.build()
+end)
+
+addSlider(World, "Cloud3DCount", "Quantidade de nuvens", 6, 80, CL.count, 1, function(v)
+    CL.count = v
+
+    if CL.on then
+        CL.rebuildAt = os.clock() + 0.4
+    end
+end)
+
+addSlider(World, "Cloud3DAlt", "Altura das nuvens", 120, 900, CL.alt, 10, function(v) CL.alt = v end)
+addSlider(World, "Cloud3DSpeed", "Velocidade do vento", 0, 40, CL.speed, 1, function(v) CL.speed = v end)
+addSlider(World, "Cloud3DOpacity", "Opacidade das nuvens", 0.1, 0.9, CL.opacity, 0.05, function(v) CL.opacity = v end)
+
+addToggle(World, "CloudsOn", "Nuvens nativas (Terrain)", Base.CloudsOn, function(v) Base.CloudsOn = v end)
 addSlider(World, "CloudCover", "Cloud Cover", 0, 1, Clouds.Cover, 0.01, function(v) Clouds.Cover = v end)
 addSlider(World, "CloudDensity", "Cloud Density", 0, 1, Clouds.Density, 0.01, function(v) Clouds.Density = v end)
 addSlider(World, "Stars", "Star Count", 0, 6000, Sky and Sky.StarCount or 3000, 100, function(v) safeSet(ensureSky(), "StarCount", v) end)
@@ -2347,6 +2561,13 @@ restoreOriginal = function()
     clearContacts()
     updateVignette()
 
+    CL.on = false
+    CL.clear()
+
+    if controls.Cloud3D then
+        controls.Cloud3D.set(false, true)
+    end
+
     setStatus("GRAFICOS ORIGINAIS (motor pausado)")
     notify("Graficos originais restaurados", CONFIG.Warning)
 end
@@ -2415,7 +2636,7 @@ env.JGO_Unload = unload
 -- GAVETA (drawer) + BLUR DE FUNDO
 --==================================================
 
-K.BLUR_SIZE = 20
+K.BLUR_SIZE = 26
 local isOpen = false
 local openToken = 0
 
@@ -2423,7 +2644,8 @@ local handle = create("TextButton", {
     AnchorPoint = Vector2.new(1, 0.5),
     Position = UDim2.new(1, 6, 0.5, 0),
     Size = UDim2.fromOffset(30, 96),
-    BackgroundColor3 = CONFIG.Accent,
+    BackgroundColor3 = Color3.fromRGB(30, 31, 36),
+    BackgroundTransparency = 0.2,
     Text = "<",
     TextColor3 = Color3.new(1, 1, 1),
     Font = Enum.Font.GothamBold,
@@ -2434,7 +2656,7 @@ local handle = create("TextButton", {
 }, screen)
 
 corner(handle, 12)
-stroke(handle, CONFIG.Accent2, 0.4)
+K.glassStroke(handle, 0.35)
 
 local function setDrawer(open)
     isOpen = open
@@ -2547,6 +2769,7 @@ connect(RunService.RenderStepped, function(dt)
         stepAuto(dt)
         stepContacts()
         stepMotionBlur(dt)
+        CL.step(dt)
 
         -- aplica base + modificadores a 20Hz
         if L.fxTimer >= 0.05 then
