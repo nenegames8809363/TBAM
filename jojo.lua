@@ -402,12 +402,12 @@ local AtmosOrig = {
 
 local AtmosBase = { Color = AtmosOrig.Color, Decay = AtmosOrig.Decay }
 
-local WHITE = Color3.new(1, 1, 1)
-local WARM = Color3.fromRGB(255, 218, 178)
-local COOL = Color3.fromRGB(190, 208, 255)
-local GOLD_ATMOS = Color3.fromRGB(255, 185, 130)
-local NIGHT_ATMOS = Color3.fromRGB(70, 85, 130)
-local CLOUD_NIGHT = Color3.fromRGB(60, 70, 100)
+local K = {}
+K.WARM = Color3.fromRGB(255, 218, 178)
+K.COOL = Color3.fromRGB(190, 208, 255)
+K.GOLD_ATMOS = Color3.fromRGB(255, 185, 130)
+K.NIGHT_ATMOS = Color3.fromRGB(70, 85, 130)
+K.CLOUD_NIGHT = Color3.fromRGB(60, 70, 100)
 
 --==================================================
 -- APLICACAO CENTRAL (base + modificadores automaticos)
@@ -454,8 +454,8 @@ local function updateAtmosphere()
     Atmos.Offset = AtmosphereSettings.Offset
 
     Atmos.Color = AtmosBase.Color
-        :Lerp(GOLD_ATMOS, math.clamp(Auto.Gold * s, 0, 1))
-        :Lerp(NIGHT_ATMOS, math.clamp(Auto.Night * s, 0, 1))
+        :Lerp(K.GOLD_ATMOS, math.clamp(Auto.Gold * s, 0, 1))
+        :Lerp(K.NIGHT_ATMOS, math.clamp(Auto.Night * s, 0, 1))
 
     Atmos.Decay = AtmosBase.Decay
 end
@@ -487,7 +487,7 @@ local function refreshFX()
     -- cor da imagem
     if User.Color and not Flags.Rainbow then
         local base = Color3.fromRGB(Tint.R, Tint.G, Tint.B)
-        ColorFX.TintColor = base:Lerp(WARM, math.clamp(g * 0.7, 0, 1)):Lerp(COOL, math.clamp(n * 0.6, 0, 1))
+        ColorFX.TintColor = base:Lerp(K.WARM, math.clamp(g * 0.7, 0, 1)):Lerp(K.COOL, math.clamp(n * 0.6, 0, 1))
     end
 
     -- sombras
@@ -512,8 +512,8 @@ local function refreshFX()
 
     if Base.CloudsOn then
         local color = CloudsBackup.Color
-            :Lerp(GOLD_ATMOS, math.clamp(g * 0.8, 0, 1))
-            :Lerp(CLOUD_NIGHT, math.clamp(n * 0.85, 0, 1))
+            :Lerp(K.GOLD_ATMOS, math.clamp(g * 0.8, 0, 1))
+            :Lerp(K.CLOUD_NIGHT, math.clamp(n * 0.85, 0, 1))
 
         if Clouds.Color ~= color then
             Clouds.Color = color
@@ -993,6 +993,10 @@ local screen = create("ScreenGui", {
     ZIndexBehavior = Enum.ZIndexBehavior.Sibling
 }, guiParent)
 
+pcall(function()
+    screen.ScreenInsets = Enum.ScreenInsets.DeviceSafeInsets
+end)
+
 --==================================================
 -- VINHETA
 --==================================================
@@ -1094,8 +1098,8 @@ local viewport = workspace.CurrentCamera.ViewportSize
 local windowWidth = math.min(460, math.max(300, viewport.X - 24))
 local windowHeight = math.clamp(viewport.Y - 24, 300, 720)
 
-local MARGIN = 12
-local OPEN_POS = UDim2.new(1, -MARGIN, 0.5, 0)
+K.MARGIN = 12
+local OPEN_POS = UDim2.new(1, -K.MARGIN, 0.5, 0)
 local CLOSED_POS = UDim2.new(1, windowWidth + 30, 0.5, 0)
 
 local Main = create("Frame", {
@@ -1471,7 +1475,7 @@ connect(UIS.InputEnded, function(input)
     end
 end)
 
-local OFF_COLOR = Color3.fromRGB(53, 56, 70)
+K.OFF_COLOR = Color3.fromRGB(53, 56, 70)
 
 local function addToggle(parent, key, title, initial, callback)
     local card = makeCard(parent, 46)
@@ -1486,7 +1490,7 @@ local function addToggle(parent, key, title, initial, callback)
     local button = create("TextButton", {
         AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -12, 0.5, 0),
         Size = UDim2.fromOffset(43, 23),
-        BackgroundColor3 = initial and CONFIG.Accent or OFF_COLOR,
+        BackgroundColor3 = initial and CONFIG.Accent or K.OFF_COLOR,
         Text = "", AutoButtonColor = false
     }, card)
 
@@ -1505,7 +1509,7 @@ local function addToggle(parent, key, title, initial, callback)
     local function setValue(state, silent)
         enabled = state and true or false
 
-        tween(button, 0.15, { BackgroundColor3 = enabled and CONFIG.Accent or OFF_COLOR })
+        tween(button, 0.15, { BackgroundColor3 = enabled and CONFIG.Accent or K.OFF_COLOR })
         tween(knob, 0.15, { Position = UDim2.new(enabled and 1 or 0, enabled and -20 or 3, 0.5, 0) })
 
         if not silent then
@@ -1645,16 +1649,16 @@ local graph = create("Frame", {
 
 corner(graph, 6)
 
-local GRAPH_POINTS = 32
+K.GRAPH_POINTS = 32
 local graphBars, fpsHistory = {}, {}
 
-for i = 1, GRAPH_POINTS do
+for i = 1, K.GRAPH_POINTS do
     fpsHistory[i] = 0
 
     graphBars[i] = create("Frame", {
         AnchorPoint = Vector2.new(0, 1),
-        Position = UDim2.new((i - 1) / GRAPH_POINTS, 1, 1, -2),
-        Size = UDim2.new(1 / GRAPH_POINTS, -2, 0.03, 0),
+        Position = UDim2.new((i - 1) / K.GRAPH_POINTS, 1, 1, -2),
+        Size = UDim2.new(1 / K.GRAPH_POINTS, -2, 0.03, 0),
         BackgroundColor3 = CONFIG.Success, BorderSizePixel = 0
     }, graph)
 end
@@ -2090,13 +2094,13 @@ local function setMood(ambient, outdoor, tint, decay)
     applyAmbient()
 end
 
-addAction(World, "COOL ATMOSPHERE", "Luz azul / fria.", function()
+addAction(World, "K.COOL ATMOSPHERE", "Luz azul / fria.", function()
     setMood(Color3.fromRGB(65, 75, 110), Color3.fromRGB(130, 150, 190),
         Color3.fromRGB(190, 215, 255), Color3.fromRGB(90, 110, 160))
     notify("Mood: cool", CONFIG.Accent2)
 end, CONFIG.Accent2)
 
-addAction(World, "WARM ATMOSPHERE", "Por do sol dourado.", function()
+addAction(World, "K.WARM ATMOSPHERE", "Por do sol dourado.", function()
     setMood(Color3.fromRGB(110, 75, 55), Color3.fromRGB(175, 135, 95),
         Color3.fromRGB(255, 210, 160), Color3.fromRGB(160, 95, 70))
     notify("Mood: warm", CONFIG.Warning)
@@ -2411,7 +2415,7 @@ env.JGO_Unload = unload
 -- GAVETA (drawer) + BLUR DE FUNDO
 --==================================================
 
-local BLUR_SIZE = 20
+K.BLUR_SIZE = 20
 local isOpen = false
 local openToken = 0
 
@@ -2442,7 +2446,7 @@ local function setDrawer(open)
         handle.Visible = true
         MenuBlur.Enabled = true
         tween(Main, 0.6, { Position = OPEN_POS }, Enum.EasingStyle.Exponential)
-        tween(MenuBlur, 0.5, { Size = BLUR_SIZE }, Enum.EasingStyle.Quad)
+        tween(MenuBlur, 0.5, { Size = K.BLUR_SIZE }, Enum.EasingStyle.Quad)
         tween(handle, 0.3, { Position = UDim2.new(1, 40, 0.5, 0) })
     else
         tween(Main, 0.45, { Position = CLOSED_POS }, Enum.EasingStyle.Quint)
@@ -2471,28 +2475,26 @@ end)
 -- LOOP PRINCIPAL
 --==================================================
 
-local frameCount, elapsed, clock = 0, 0, 0
-local graphTimer, fxTimer, uiTimer, govTimer = 0, 0, 0, 0
-local lastFps = 60
+local L = { frameCount = 0, elapsed = 0, clock = 0, graphTimer = 0, fxTimer = 0, uiTimer = 0, govTimer = 0, lastFps = 60 }
 
 connect(RunService.RenderStepped, function(dt)
-    clock += dt
-    frameCount += 1
-    elapsed += dt
-    graphTimer += dt
-    fxTimer += dt
-    uiTimer += dt
-    govTimer += dt
+    L.clock += dt
+    L.frameCount += 1
+    L.elapsed += dt
+    L.graphTimer += dt
+    L.fxTimer += dt
+    L.uiTimer += dt
+    L.govTimer += dt
     sampleTimer += dt
     filterTimer += dt
 
-    LineGradient.Offset = Vector2.new(math.sin(clock * 0.8) * 0.5, 0)
+    LineGradient.Offset = Vector2.new(math.sin(L.clock * 0.8) * 0.5, 0)
 
     -- FPS
-    if elapsed >= 0.5 then
-        lastFps = math.floor(frameCount / elapsed + 0.5)
+    if L.elapsed >= 0.5 then
+        L.lastFps = math.floor(L.frameCount / L.elapsed + 0.5)
 
-        local color = lastFps >= 55 and CONFIG.Success or (lastFps >= 30 and CONFIG.Warning or CONFIG.Danger)
+        local color = L.lastFps >= 55 and CONFIG.Success or (L.lastFps >= 30 and CONFIG.Warning or CONFIG.Danger)
 
         local minFps, total, count = math.huge, 0, 0
 
@@ -2504,26 +2506,26 @@ connect(RunService.RenderStepped, function(dt)
             end
         end
 
-        if minFps == math.huge then minFps = lastFps end
-        local avg = count > 0 and math.floor(total / count + 0.5) or lastFps
+        if minFps == math.huge then minFps = L.lastFps end
+        local avg = count > 0 and math.floor(total / count + 0.5) or L.lastFps
 
-        fpsLabel.Text = string.format("FPS: %d   |   avg %d   |   min %d", lastFps, avg, minFps)
+        fpsLabel.Text = string.format("FPS: %d   |   avg %d   |   min %d", L.lastFps, avg, minFps)
         fpsLabel.TextColor3 = color
 
-        frameCount = 0
-        elapsed = 0
+        L.frameCount = 0
+        L.elapsed = 0
     end
 
-    if graphTimer >= 0.25 then
-        graphTimer = 0
+    if L.graphTimer >= 0.25 then
+        L.graphTimer = 0
 
         table.remove(fpsHistory, 1)
-        table.insert(fpsHistory, lastFps)
+        table.insert(fpsHistory, L.lastFps)
 
         for i, bar in ipairs(graphBars) do
             local fps = fpsHistory[i]
 
-            bar.Size = UDim2.new(1 / GRAPH_POINTS, -2, math.clamp(fps / 120, 0.03, 1), 0)
+            bar.Size = UDim2.new(1 / K.GRAPH_POINTS, -2, math.clamp(fps / 120, 0.03, 1), 0)
             bar.BackgroundColor3 = fps >= 55 and CONFIG.Success or (fps >= 30 and CONFIG.Warning or CONFIG.Danger)
         end
     end
@@ -2547,15 +2549,15 @@ connect(RunService.RenderStepped, function(dt)
         stepMotionBlur(dt)
 
         -- aplica base + modificadores a 20Hz
-        if fxTimer >= 0.05 then
-            fxTimer = 0
+        if L.fxTimer >= 0.05 then
+            L.fxTimer = 0
             refreshFX()
         end
     end
 
     -- governador de FPS (1x por segundo)
-    if govTimer >= 1 then
-        govTimer = 0
+    if L.govTimer >= 1 then
+        L.govTimer = 0
 
         if Flags.Running and Base.TargetFPS > 0 and os.clock() - startClock > 8 then
             local sum, n = 0, 0
@@ -2588,8 +2590,8 @@ connect(RunService.RenderStepped, function(dt)
     end
 
     -- painel ao vivo
-    if uiTimer >= 0.25 and isOpen and AutoPage.Visible then
-        uiTimer = 0
+    if L.uiTimer >= 0.25 and isOpen and AutoPage.Visible then
+        L.uiTimer = 0
 
         autoLive.Text = string.format(
             "Fase: %s   |   sol: %.2f\nInterior/sombra: %d%%   |   Foco: %d studs\nQualidade automatica: %d/3   |   Fila de materiais: %d",
@@ -2600,15 +2602,15 @@ connect(RunService.RenderStepped, function(dt)
 
     -- efeitos do Chaos Lab
     if Flags.Rainbow then
-        ColorFX.TintColor = Color3.fromHSV((clock * Tuning.RainbowSpeed) % 1, 0.4, 1)
+        ColorFX.TintColor = Color3.fromHSV((L.clock * Tuning.RainbowSpeed) % 1, 0.4, 1)
     end
 
     if Flags.Pulse then
-        Bloom.Intensity = math.max(0, controls.BloomIntensity.get() + math.sin(clock * Tuning.PulseSpeed) * Tuning.PulseAmp)
+        Bloom.Intensity = math.max(0, controls.BloomIntensity.get() + math.sin(L.clock * Tuning.PulseSpeed) * Tuning.PulseAmp)
     end
 
     if Flags.Disco then
-        local hue = (clock * Tuning.DiscoSpeed) % 1
+        local hue = (L.clock * Tuning.DiscoSpeed) % 1
         Lighting.Ambient = Color3.fromHSV(hue, 0.7, 0.7)
         Lighting.OutdoorAmbient = Color3.fromHSV((hue + 0.33) % 1, 0.7, 0.8)
     end
